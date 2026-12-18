@@ -360,7 +360,14 @@ su - doris
 ```
 cd /opt/doris
 
-wget [https://archive.apache.org/dist/doris/4.1.5/apache-doris-4.1.5-bin-x64.tar.gz](https://apache-doris-downloads.oss-accelerate.aliyuncs.com/apache-doris-4.1.5-bin-x64.tar.gz)
+wget https://apache-doris-downloads.oss-accelerate.aliyuncs.com/apache-doris-4.1.5-bin-x64.tar.gz && \
+tar -zxvf apache-doris-4.1.5-bin-x64.tar.gz -C /opt/ && \
+cd /opt/
+mv apache-doris-4.1.5-bin-x64/ doris/
+#添加doris环境变量
+echo "DORIS_HOME=/opt/doris" >> ~/.bash_profile
+source ~/.bash_profile
+
 ```
 
 官方地址：
