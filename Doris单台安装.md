@@ -597,6 +597,20 @@ heartbeat_service_port = 9050
 brpc_port = 8060
 ```
 
+```bash
+cp /opt/doris/be/conf/be.conf /opt/doris/be/conf/be.conf.bak
+
+echo "priority_networks = 10.2.1.138/24
+storage_root_path = /data/doris/be/storage
+sys_log_roll_num = 1
+load_error_log_reserve_hours=1
+trash_file_expire_time_sec = 60
+snapshot_expire_time_sec = 60
+pending_data_expire_time_sec = 60
+enable_spilling = true" >> /opt/doris/be/conf/be.conf
+
+```
+
 BE 日志默认保存在：
 
 ```
