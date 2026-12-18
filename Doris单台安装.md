@@ -360,7 +360,7 @@ su - doris
 ```
 cd /opt/doris
 
-wget https://archive.apache.org/dist/doris/4.1.5/apache-doris-4.1.5-bin-x64.tar.gz
+wget [https://archive.apache.org/dist/doris/4.1.5/apache-doris-4.1.5-bin-x64.tar.gz](https://apache-doris-downloads.oss-accelerate.aliyuncs.com/apache-doris-4.1.5-bin-x64.tar.gz)
 ```
 
 官方地址：
