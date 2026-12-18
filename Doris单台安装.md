@@ -752,7 +752,11 @@ Alive = true
 ```
 
 ## 3.15 创建测试数据库
+```sql
+CREATE DATABASE dataease;
+SET PASSWORD FOR 'root' = PASSWORD('Password123@doris');
 
+```
 ```
 CREATE DATABASE IF NOT EXISTS ods_test;
 ```
