@@ -583,7 +583,7 @@ cp bin/env/dolphinscheduler_env.sh \
    bin/env/dolphinscheduler_env.sh.bak
 ```
 
-### 11.2 配置 Java
+### 11.2 配置 Java  ，暂时用JAVA17，这块不设
 
 ```bash
 
