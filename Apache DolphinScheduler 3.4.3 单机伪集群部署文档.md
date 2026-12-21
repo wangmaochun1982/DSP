@@ -575,6 +575,8 @@ deployUser="dolphinscheduler"
 ### 11.1 备份配置
 
 ```bash
+cd /opt/dolphinscheduler-dist
+
 cp bin/env/dolphinscheduler_env.sh \
    bin/env/dolphinscheduler_env.sh.bak
 ```
@@ -582,6 +584,8 @@ cp bin/env/dolphinscheduler_env.sh \
 ### 11.2 配置 Java
 
 ```bash
+
+ 
 vim bin/env/dolphinscheduler_env.sh
 ```
 
