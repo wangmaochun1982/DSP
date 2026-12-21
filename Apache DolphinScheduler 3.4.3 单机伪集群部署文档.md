@@ -525,46 +525,34 @@ cp bin/env/dolphinscheduler_env.sh \
    bin/env/dolphinscheduler_env.sh.bak
 ```
 
-### 10.2 修改配置
-
+### 10.2 修改配置配置 dolphinscheduler_env.sh
+3.4.3 把集中的环境配置放在 `bin/env/dolphinscheduler_env.sh`，由它覆盖各服务 `application.yaml` 中的同名项。以 dolphinscheduler 用户编辑：
 ```bash
-vim bin/env/install_env.sh
+su - dolphinscheduler
+vi /opt/dolphinscheduler-dist/bin/env/dolphinscheduler_env.sh
+
+# 指向 JDK 8 的真实路径（第 10.3 节 readlink 的输出）
+export JAVA_HOME=/usr/lib/jvm/java-1.8.0-openjdk-1.8.0.514.b01-1.2.el9.x86_64
+
+# 数据库：类型、连接串、账号、密码
+export DATABASE=postgresql
+export SPRING_PROFILES_ACTIVE=${DATABASE}
+export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/dolphinscheduler"
+export SPRING_DATASOURCE_USERNAME=dolphinscheduler
+export SPRING_DATASOURCE_PASSWORD=DolphinScheduler@123
+
+# 服务端：缓存与时区
+export SPRING_CACHE_TYPE=none
+export SPRING_JACKSON_TIME_ZONE=Asia/Shanghai
+
+# 注册中心：ZooKeeper
+export REGISTRY_TYPE=zookeeper
+export REGISTRY_ZOOKEEPER_CONNECT_STRING=127.0.0.1:2181
+
+
 ```
 
-找到 INSTALL MACHINE 部分，修改为：
 
-```bash
-# ---------------------------------------------------------
-# INSTALL MACHINE
-# ---------------------------------------------------------
-
-# 单机伪集群
-ips="localhost"
-
-sshPort="22"
-
-masters="localhost"
-
-workers="localhost:default"
-
-alertServer="localhost"
-
-apiServers="localhost"
-
-# 安装目录
-installPath="/opt/dolphinscheduler"
-
-# 部署用户
-deployUser="dolphinscheduler"
-```
-
-注意：
-
-如果原配置文件中还存在其他参数，不要直接删除。
-
-保留原有配置，只修改以上对应参数。
-
----
 
 ## 11. 配置 dolphinscheduler_env.sh
 
@@ -574,94 +562,29 @@ deployUser="dolphinscheduler"
 /opt/dolphinscheduler-dist/bin/env/dolphinscheduler_env.sh
 ```
 
-### 11.1 备份配置
+### 资源中心目录（可选）
+
+默认资源中心在 `/tmp/dolphinscheduler`，机器重启会被清理。规划中的 `/data/dolphinscheduler` 可在 `conf/common.properties` 里把 resource 相关目录改到该路径，属主保持 dolphinscheduler。
+
+---
+
+## 13. 初始化元数据表结构
+
+配置好 env 后，用自带脚本按当前数据库配置建表。这一步只需执行一次。
 
 ```bash
 cd /opt/dolphinscheduler-dist
-
-cp bin/env/dolphinscheduler_env.sh \
-   bin/env/dolphinscheduler_env.sh.bak
+bash tools/bin/upgrade-schema.sh
 ```
 
-### 11.2 配置 Java  ，暂时用JAVA17，这块不设
+验证表是否创建成功：
 
 ```bash
-
- 
-vim bin/env/dolphinscheduler_env.sh
+psql -h 127.0.0.1 -U dolphinscheduler -d dolphinscheduler -c "\dt" | head -20
 ```
 
-找到 JAVA_HOME 配置：
+若报连接错误，先在当前 shell 执行 `source bin/env/dolphinscheduler_env.sh` 让环境变量生效，再重跑脚本。
 
-```bash
-export JAVA_HOME=${JAVA_HOME:-/opt/soft/java}
-```
-
-修改为服务器实际 Java 8 安装路径，例如：
-
-```bash
-export JAVA_HOME=/usr/lib/jvm/java-1.8.0-openjdk
-```
-
-注意：以上路径仅为示例，必须使用第 3 节查到的真实路径。
-
-### 11.3 配置 PostgreSQL
-
-找到数据库配置部分，修改为：
-
-```bash
-# 数据库类型
-export DATABASE=postgresql
-
-export SPRING_PROFILES_ACTIVE=postgresql
-
-# PostgreSQL 连接地址
-export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/dolphinscheduler"
-
-# PostgreSQL 用户
-export SPRING_DATASOURCE_USERNAME=dolphinscheduler
-
-# PostgreSQL 密码
-export SPRING_DATASOURCE_PASSWORD="替换成实际数据库密码"
-```
-
-注意：
-
-将数据库密码替换为之前创建的 PostgreSQL 用户密码。
-
-不要将真实密码提交到 Git 仓库。
-
-### 11.4 配置 ZooKeeper
-
-找到注册中心配置部分：
-
-```bash
-export REGISTRY_TYPE=zookeeper
-
-export REGISTRY_ZOOKEEPER_CONNECT_STRING=127.0.0.1:2181
-```
-
-### 11.5 配置时区
-
-修改时区：
-
-```bash
-export SPRING_JACKSON_TIME_ZONE=Asia/Shanghai
-```
-
-### 11.6 配置 JVM 内存
-
-当前服务器约 31 GiB 内存，单机运行四个服务，先采用适中的 JVM 配置。
-
-在配置文件中增加或调整：
-
-```bash
-export DOLPHINSCHEDULER_OPTS="-server -Xms512m -Xmx2g -Xss512k"
-```
-
-这是初始配置，后续根据 Master、Worker、API、Alert 实际内存占用调整。
-
-注意：如果配置文件中已经定义了 `DOLPHINSCHEDULER_OPTS`，应修改原配置，不要重复定义。
 
 ### 11.7 检查配置
 
@@ -676,6 +599,50 @@ bin/env/dolphinscheduler_env.sh
 ```bash
 chmod 600 bin/env/dolphinscheduler_env.sh
 ```
+
+
+## 14. 启动服务与状态验证
+
+表结构就绪后按顺序启动四个独立服务，并用 `jps` 验证进程。
+
+### 14.1 按顺序启动四个服务
+
+```bash
+cd /opt/dolphinscheduler-dist
+
+bash ./bin/dolphinscheduler-daemon.sh start master-server
+bash ./bin/dolphinscheduler-daemon.sh start worker-server
+bash ./bin/dolphinscheduler-daemon.sh start api-server
+bash ./bin/dolphinscheduler-daemon.sh start alert-server
+```
+
+### 14.2 验证状态
+
+```bash
+bash ./bin/dolphinscheduler-daemon.sh status master-server
+bash ./bin/dolphinscheduler-daemon.sh status worker-server
+bash ./bin/dolphinscheduler-daemon.sh status api-server
+bash ./bin/dolphinscheduler-daemon.sh status alert-server
+
+jps
+```
+
+`jps` 应看到 `MasterServer`、`WorkerServer`、`ApiApplicationServer`、`AlertServer`。运行日志在各服务的 `logs/` 目录，排错优先看这里。
+
+---
+
+## 15. 登录与基础配置
+
+浏览器访问 `http://dw-etl01:12345/dolphinscheduler/ui`，默认账号密码为 `admin / dolphinscheduler123`，首次登录后立即修改密码。若无法访问，检查 api-server 状态与防火墙端口：
+
+```bash
+sudo firewall-cmd --permanent --add-port=12345/tcp
+sudo firewall-cmd --reload
+```
+
+登录后在"安全中心 → 租户管理"创建与 Linux 用户对应的租户，Worker 才能以正确租户提交任务；按需接入 `/opt/seatunnel` 前，先在 `conf/plugins_config` 中加入对应任务插件并重新执行 `install-plugins.sh`。
+
+
 
 ---
 
