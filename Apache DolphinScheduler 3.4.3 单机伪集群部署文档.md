@@ -519,8 +519,10 @@ find /opt/dolphinscheduler-dist \
 ```bash
 cd /opt/dolphinscheduler-dist
 
-cp bin/env/install_env.sh \
-   bin/env/install_env.sh.bak
+cd /opt/dolphinscheduler-dist
+
+cp bin/env/dolphinscheduler_env.sh \
+   bin/env/dolphinscheduler_env.sh.bak
 ```
 
 ### 10.2 修改配置
