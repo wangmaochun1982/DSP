@@ -269,6 +269,23 @@ Environment=PGDATA=/data/postgresql/16/data
 systemctl daemon-reload
 ```
 
+或
+
+```bash
+
+mkdir -p /etc/systemd/system/postgresql-16.service.d
+
+cat > /etc/systemd/system/postgresql-16.service.d/override.conf << 'EOF'
+[Service]
+Environment=PGDATA=/data/postgresql/16/data
+EOF
+
+systemctl daemon-reload
+
+systemctl cat postgresql-16
+
+```
+
 ### 6.3 启动 PostgreSQL
 
 ```bash
