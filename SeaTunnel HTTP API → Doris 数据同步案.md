@@ -1,75 +1,80 @@
-# SeaTunnel HTTP API → Doris 数据同步案例
+# iPaaS HTTP API → SeaTunnel → Doris 数据同步案例
 
-**项目名称：** 海康门禁事件 API 同步 Doris  
-**SeaTunnel 版本：** 3.1.0  
-**DolphinScheduler 版本：** 3.4.3  
-**运行模式：** SeaTunnel Local  
-**操作系统：** Rocky Linux 9.9  
-**执行主机：** dw-etl01
+## 1. 项目目标
+
+通过 SeaTunnel 从得帆 iPaaS 获取门禁事件数据，完成 JSON 解析、字段转换后写入 Apache Doris，最后由 DolphinScheduler 负责定时调度。
+
+本案例采用以下职责划分：
+
+| 组件 | 负责内容 |
+|---|---|
+| 得帆 iPaaS | 提供门禁事件 API |
+| SeaTunnel | API 数据采集、JSON 解析、数据转换、写入 Doris |
+| DolphinScheduler | 工作流调度、任务执行、日志管理、失败重试 |
+| Doris | 数据存储和后续数据分析 |
+
+**设计原则：DolphinScheduler 不负责传递业务 JSON，所有业务数据处理均由 SeaTunnel 完成。**
 
 ---
 
-# 01. 案例目标
+## 2. 当前服务器环境
 
-通过 SeaTunnel 原生 HTTP Source 直接调用得帆 iPaaS 门禁事件 API，完成数据采集、JSON 解析、字段转换，并写入 Doris。
+| 项目 | 当前配置 |
+|---|---|
+| 主机名 | dw-etl01 |
+| IP 地址 | 10.2.1.139 |
+| 操作系统 | Rocky Linux 9.9 |
+| DolphinScheduler | 3.4.3 |
+| DolphinScheduler 安装目录 | /opt/dolphinscheduler-dist |
+| SeaTunnel | 3.1.0 |
+| SeaTunnel 安装目录 | /opt/seatunnel |
+| SeaTunnel 运行模式 | Local |
+| DolphinScheduler 执行用户 | dolphinscheduler |
+| Doris 数据库 | demo_dw |
 
-本案例不再使用 DolphinScheduler HTTP Task 传递大 JSON，也不通过 Shell/Python 调用业务 API。
+### 2.1 SeaTunnel 运行方式
 
-## 1.1 数据链路
+本案例使用 SeaTunnel Local 模式。
 
-```text
-得帆 iPaaS API
-      |
-      | HTTP POST {}
-      v
-SeaTunnel HTTP Source
-      |
-      | 提取 data.list 数组
-      v
-SeaTunnel SQL Transform
-      |
-      | 字段映射、字段筛选
-      v
-SeaTunnel Doris Sink
-      |
-      v
-Doris demo_dw.ods_access_event
-      |
-      v
-DolphinScheduler 定时调度
+SeaTunnel 不需要作为常驻服务启动，而是在 DolphinScheduler 调度时执行任务：
+
+```bash
+/opt/seatunnel/bin/seatunnel.sh \
+  --config /opt/seatunnel/jobs/http_api_to_doris/http_api_to_doris.conf \
+  -m local
 ```
 
-## 1.2 环境信息
+---
+
+## 3. iPaaS API 信息
+
+### 3.1 API 基本信息
 
 | 项目 | 配置 |
 |---|---|
-| ETL 主机 | dw-etl01 |
-| SeaTunnel 目录 | /opt/seatunnel |
-| SeaTunnel 版本 | 3.1.0 |
-| SeaTunnel 模式 | Local |
-| 作业目录 | /opt/seatunnel/jobs/http_api_to_doris |
-| Doris 数据库 | demo_dw |
-| Doris 表 | ods_access_event |
-| API 请求方式 | POST |
-| API 请求 Body | {} |
+| API 地址 | http://10.2.1.31:30080/ipaas/public/API_lSWrC |
+| 请求方式 | POST |
+| Content-Type | application/json |
+| 请求 Body | {} |
 
-## 1.3 API 信息
+### 3.2 API 返回结构
 
-```text
-URL:
-http://10.2.1.31:30080/ipaas/public/API_lSWrC
+目前已实际调用 API，HTTP 状态码为 200。
 
-Method:
-POST
+API 返回的是两层 JSON：
 
-Content-Type:
-application/json
+第一层：
 
-Body:
-{}
+```json
+{
+  "success": true,
+  "body": "{\"code\":\"0\",\"msg\":\"success\",\"data\":{\"pageSize\":200,\"list\":[...]}}"
+}
 ```
 
-API 业务响应结构：
+注意：第一层的 `body` 是 JSON 字符串，而不是 JSON 对象。
+
+第二层才是真正的业务数据：
 
 ```json
 {
@@ -79,859 +84,561 @@ API 业务响应结构：
     "pageSize": 200,
     "list": [
       {
-        "eventId": "6652bed8a9f595b26e1262a75b1d9835",
+        "eventId": "事件ID",
         "eventName": "人脸认证成功",
         "eventTime": "2026-12-21T23:42:38+08:00",
         "personId": "593886",
         "cardNo": "",
         "personName": "员工姓名",
-        "orgIndexCode": "091439",
+        "orgIndexCode": "组织编码",
         "orgName": "组织名称",
-        "doorName": "考勤机_门_1",
-        "doorIndexCode": "c27789c84c814a36a3ada3092dd17bb1",
-        "doorRegionIndexCode": "4e9049f57cd049f19a57f1f47461e6d6",
-        "picUri": "/pic/xxx",
-        "svrIndexCode": "6faee8d4-ddd3-46a2-8d75-2e87381f8ff5",
+        "doorName": "门禁名称",
+        "doorIndexCode": "门禁编码",
+        "doorRegionIndexCode": "门禁区域编码",
+        "picUri": "图片地址",
+        "svrIndexCode": "服务器编码",
         "eventType": 196893,
         "inAndOutType": 1,
-        "readerDevIndexCode": "a2d9f744b5bc4b23aeb9980f5ae6bde0",
-        "readerDevName": "读卡器_1",
-        "devIndexCode": "5a42a898acca498b8df0b590612a6f92",
-        "devName": "工业大楼1#考勤机",
+        "readerDevIndexCode": "读卡器编码",
+        "readerDevName": "读卡器名称",
+        "devIndexCode": "设备编码",
+        "devName": "设备名称",
         "identityCardUri": null,
         "receiveTime": "2026-12-21T23:42:41+08:00",
-        "jobNo": "593886",
+        "jobNo": "工号",
         "studentId": null,
-        "certNo": "420921197702104842"
+        "certNo": "证件号码"
       }
     ]
   }
 }
 ```
 
-注意：以上是业务 API 的 JSON 结构。DolphinScheduler HTTP Task 日志中的 `success/body` 是任务执行日志的包装展示，SeaTunnel 直接访问 API 时应先验证实际 HTTP 响应结构。
+### 3.3 已完成的 JSON 验证
 
----
+已通过 Python 验证外层 JSON 和内层业务 JSON：
 
-# 02. 检查 SeaTunnel 插件
-
-先确认 HTTP Source、Doris Sink 和 SQL Transform 所需组件。
-
-进入 ETL 主机：
-
-```bash
-cd /opt/seatunnel
-```
-
-检查 HTTP 插件：
-
-```bash
-echo "===== HTTP Connector ====="
-
-find /opt/seatunnel/connectors \
-  -maxdepth 1 \
-  -type f \
-  -iname '*http*'
-```
-
-预期需要：
-
-```text
-connector-http-base-3.1.0.jar
-```
-
-检查 Doris 插件：
-
-```bash
-echo "===== Doris Connector ====="
-
-ls -lh /opt/seatunnel/connectors/connector-doris-3.1.0.jar
-```
-
-检查 JDBC 驱动：
-
-```bash
-echo "===== JDBC Driver ====="
-
-find /opt/seatunnel/lib \
-  -maxdepth 1 \
-  -type f \
-  -iname '*mysql*connector*.jar'
-```
-
-## 2.1 如果缺少 HTTP Connector
-
-先检查：
-
-```bash
-cat /opt/seatunnel/config/plugin_config
-```
-
-如果没有 HTTP 插件，在现有配置中增加：
-
-```text
---seatunnel-connectors--
-connector-http-base
---end--
-```
-
-注意：不要覆盖原有的 connector-jdbc、connector-doris 等配置。
-
-安装插件：
-
-```bash
-cd /opt/seatunnel
-
-sh bin/install-plugin.sh
-```
-
-检查：
-
-```bash
-find /opt/seatunnel/connectors \
-  -maxdepth 1 \
-  -type f \
-  -iname '*http*'
-```
-
-必须使用与 SeaTunnel 3.1.0 对应的插件。
-
-## 2.2 检查 SQL Transform 插件
-
-检查安装包：
-
-```bash
-find /opt/seatunnel \
-  -type f \
-  -iname '*transform*'
-```
-
-确认当前发行包包含 SQL Transform 实现。不要将 HTTP Source 和 SQL Transform 当作同一个插件。
-
----
-
-# 03. 验证 API 直接访问
-
-在 dw-etl01 上执行一次小型验证。
-
-```bash
-curl -sS \
-  -X POST \
-  'http://10.2.1.31:30080/ipaas/public/API_lSWrC' \
-  -H 'Content-Type: application/json' \
-  -d '{}' \
-  -o /tmp/ipaas_test.json
-```
-
-检查文件大小：
-
-```bash
-wc -c /tmp/ipaas_test.json
-```
-
-检查 JSON 格式：
-
-```bash
-python3 -m json.tool \
-  /tmp/ipaas_test.json > /dev/null
-
-echo $?
-```
-
-如果输出 0，说明 JSON 格式正常。
-
-只查看汇总信息，不打印员工姓名和证件号码：
-
-```bash
-python3 - <<'PY'
+```python
 import json
 
 path = "/tmp/ipaas_test.json"
 
 with open(path, "r", encoding="utf-8") as f:
-    obj = json.load(f)
+    outer = json.load(f)
 
-print("code:", obj.get("code"))
-print("msg:", obj.get("msg"))
+print("===== 第一层响应 =====")
+print("success:", outer.get("success"))
 
-data = obj.get("data") or {}
+body = outer.get("body")
+
+if not body:
+    raise SystemExit("ERROR: 外层 JSON 没有 body 字段")
+
+if isinstance(body, str):
+    data_obj = json.loads(body)
+else:
+    data_obj = body
+
+print("\n===== 第二层业务响应 =====")
+print("code:", data_obj.get("code"))
+print("msg:", data_obj.get("msg"))
+
+data = data_obj.get("data") or {}
 records = data.get("list") or []
 
 print("pageSize:", data.get("pageSize"))
 print("实际记录数:", len(records))
-PY
+
+if records:
+    print("第一条记录字段：", list(records[0].keys()))
 ```
 
-预期：
+实际验证结果：
 
 ```text
+===== 第一层响应 =====
+success: True
+
+===== 第二层业务响应 =====
 code: 0
 msg: success
 pageSize: 200
-实际记录数: 5
+实际记录数: 200
+
+第一条记录字段：
+['eventId', 'eventName', 'eventTime', 'personId',
+ 'cardNo', 'personName', 'orgIndexCode', 'orgName',
+ 'doorName', 'doorIndexCode', 'doorRegionIndexCode',
+ 'picUri', 'svrIndexCode', 'eventType', 'inAndOutType',
+ 'readerDevIndexCode', 'readerDevName', 'devIndexCode',
+ 'devName', 'identityCardUri', 'receiveTime', 'jobNo',
+ 'studentId', 'certNo']
 ```
 
-实际记录数以接口返回为准。
-
-如果这里返回的不是 `code/msg/data/list` 结构，先停止后续步骤，检查 API 实际响应格式。
+**当前确认：API 可以正常访问，业务 JSON 解析成功，实际返回 200 条门禁事件。**
 
 ---
 
-# 04. 创建 Doris 数据库和目标表
+## 4. 整体架构设计
 
-连接 Doris FE：
-
-```bash
-mysql -h DORIS_FE_IP \
-  -P 9030 \
-  -u root \
-  -p
+```text
+                 DolphinScheduler
+                         |
+                         |
+                         v
+              SHELL_SEATUNNEL_HTTP_TO_DORIS
+                         |
+                         |
+                         v
+                   SeaTunnel Local
+                         |
+                         |
+              +----------+----------+
+              |          |          |
+              v          v          v
+           HTTP       JSON解析     Transform
+           Source                  字段转换
+              |          |          |
+              +----------+----------+
+                         |
+                         v
+                     Doris Sink
+                         |
+                         v
+                  Doris: demo_dw
 ```
 
-将 `DORIS_FE_IP` 替换为实际 FE 地址。
+### 4.1 DolphinScheduler 工作流
 
-创建数据库：
+工作流只保留三个节点：
+
+| 顺序 | 节点名称 | 类型 | 作用 |
+|---|---|---|---|
+| 1 | START | Start | 工作流开始 |
+| 2 | SHELL_SEATUNNEL_HTTP_TO_DORIS | Shell | 执行 SeaTunnel |
+| 3 | END | End | 工作流结束 |
+
+不再创建 HTTP Task，也不需要在 DolphinScheduler 中保存完整 API 响应。
+
+### 4.2 SeaTunnel 任务
+
+SeaTunnel 负责：
+
+1. 调用 iPaaS API。
+2. 获取 HTTP 响应。
+3. 解析第一层 JSON。
+4. 提取 body 中的第二层业务 JSON。
+5. 获取 data.list 数组。
+6. 转换字段类型和时间格式。
+7. 写入 Doris。
+
+注意：以上是目标处理流程。SeaTunnel 3.1.0 的 HTTP Source 是否支持当前响应结构，必须先验证 Connector 能力，再确定具体实现配置。
+
+---
+
+## 5. 目录规划
+
+建议创建以下目录：
+
+```text
+/opt/seatunnel/jobs/
+└── http_api_to_doris/
+    ├── http_api_to_doris.conf
+    ├── run.sh
+    ├── logs/
+    └── README.md
+```
+
+目录用途：
+
+| 文件或目录 | 用途 |
+|---|---|
+| http_api_to_doris.conf | SeaTunnel 任务配置 |
+| run.sh | SeaTunnel 启动脚本 |
+| logs | 任务执行日志 |
+| README.md | 案例说明 |
+
+创建目录：
+
+```bash
+mkdir -p /opt/seatunnel/jobs/http_api_to_doris/logs
+
+chown -R dolphinscheduler:dolphinscheduler \
+  /opt/seatunnel/jobs/http_api_to_doris
+```
+
+---
+
+## 6. 第一阶段：检查 SeaTunnel Connector
+
+在编写配置之前，先检查当前安装的 Connector。
+
+执行：
+
+```bash
+echo "===== SeaTunnel 版本 ====="
+
+/opt/seatunnel/bin/seatunnel.sh --version
+
+echo
+echo "===== HTTP Connector ====="
+
+find /opt/seatunnel -type f \
+  \( -iname '*http*.jar' -o -iname '*http*.pom' \) \
+  -print
+
+echo
+echo "===== 当前 Connectors ====="
+
+ls -lh /opt/seatunnel/connectors/
+```
+
+重点确认：
+
+- 是否存在 HTTP Source Connector。
+- HTTP Connector 的具体名称和版本。
+- 是否支持 POST 请求。
+- 是否支持 application/json。
+- 是否能够处理 JSON 字符串形式的 body。
+- 是否支持从 JSON 数组中读取记录。
+
+**这一阶段先检查，不要直接假设 HTTP Source 的配置参数。**
+
+---
+
+## 7. 第二阶段：确定双层 JSON 解析方案
+
+当前 API 的关键问题是：
+
+```text
+外层 JSON
+  |
+  +-- success
+  |
+  +-- body（字符串）
+         |
+         +-- code
+         +-- msg
+         +-- data
+                |
+                +-- pageSize
+                +-- list[]
+```
+
+需要验证 SeaTunnel 能否直接提取：
+
+```text
+body → data → list[]
+```
+
+如果当前 HTTP Source 不能直接解析第二层 JSON 字符串，则需要选择适配方案：
+
+方案 A：调整 iPaaS API 返回格式。
+
+让 API 直接返回业务 JSON 对象，不再额外包装成字符串形式的 body。
+
+方案 B：增加轻量 JSON 适配处理。
+
+先把 HTTP 响应中的 body 字符串解析为业务 JSON，再交给 SeaTunnel 处理。
+
+优先考虑方案 A，因为可以减少额外的数据处理环节。
+
+最终以实际 Connector 能力和测试结果为准。
+
+---
+
+## 8. 第三阶段：Doris 目标表设计
+
+建议先创建一张门禁事件测试表。
+
+数据库：
 
 ```sql
 CREATE DATABASE IF NOT EXISTS demo_dw;
-
-USE demo_dw;
 ```
 
-创建门禁事件表：
+测试表：
 
 ```sql
-CREATE TABLE IF NOT EXISTS ods_access_event
-(
-    event_id                 VARCHAR(64) NOT NULL,
-    event_name               VARCHAR(100),
-    event_time               VARCHAR(40),
-    person_id                VARCHAR(50),
-    card_no                  VARCHAR(100),
-    person_name              VARCHAR(100),
-    org_index_code           VARCHAR(100),
-    org_name                 VARCHAR(500),
-    door_name                VARCHAR(200),
-    door_index_code          VARCHAR(100),
-    door_region_index_code   VARCHAR(100),
-    pic_uri                  VARCHAR(1000),
-    svr_index_code           VARCHAR(100),
-    event_type               INT,
-    in_and_out_type          INT,
-    reader_dev_index_code    VARCHAR(100),
-    reader_dev_name          VARCHAR(200),
-    dev_index_code           VARCHAR(100),
-    dev_name                 VARCHAR(200),
-    identity_card_uri        VARCHAR(1000),
-    receive_time             VARCHAR(40),
-    job_no                   VARCHAR(50),
-    student_id               VARCHAR(50),
-    etl_create_time          DATETIME DEFAULT CURRENT_TIMESTAMP
+CREATE TABLE IF NOT EXISTS demo_dw.dwd_access_event (
+    event_id              VARCHAR(128) NOT NULL,
+    event_name            VARCHAR(128),
+    event_time            DATETIME,
+    person_id             VARCHAR(64),
+    card_no               VARCHAR(128),
+    person_name           VARCHAR(128),
+    org_index_code        VARCHAR(128),
+    org_name              VARCHAR(256),
+    door_name             VARCHAR(256),
+    door_index_code       VARCHAR(128),
+    door_region_index_code VARCHAR(128),
+    svr_index_code        VARCHAR(128),
+    event_type            INT,
+    in_and_out_type       INT,
+    reader_dev_index_code VARCHAR(128),
+    reader_dev_name       VARCHAR(256),
+    dev_index_code        VARCHAR(128),
+    dev_name              VARCHAR(256),
+    receive_time          DATETIME,
+    job_no                VARCHAR(64)
 )
 UNIQUE KEY(event_id)
 DISTRIBUTED BY HASH(event_id) BUCKETS 4
-PROPERTIES
-(
-    "replication_num" = "1",
-    "enable_unique_key_merge_on_write" = "true"
+PROPERTIES (
+    "replication_num" = "1"
 );
 ```
 
 说明：
 
-1. `event_id` 作为唯一键，重复同步时可以按事件 ID 更新记录。
-2. `event_time` 和 `receive_time` 先使用 VARCHAR，保留 API 的时区字符串。
-3. 本案例不将 `certNo` 写入目标表，避免把完整身份证号复制到数仓。
-4. `replication_num=1` 仅用于当前单副本 DEMO。
+- `event_id` 作为事件唯一标识。
+- 使用 Unique Key，便于后续重复数据覆盖。
+- `event_time` 和 `receive_time` 用于时间分析。
+- 暂不采集 `certNo`、`identityCardUri`、`picUri` 等敏感或非必要字段。
+- 当前为单副本测试环境，生产环境应根据 Doris 集群规模调整副本数。
 
-验证表：
-
-```sql
-DESC demo_dw.ods_access_event;
-```
+注意：正式建表前还需要确认当前 Doris 版本、表模型和字段映射。
 
 ---
 
-# 05. 创建 SeaTunnel 作业目录
+## 9. 第四阶段：SeaTunnel 配置
 
-在 dw-etl01 上执行：
-
-```bash
-mkdir -p /opt/seatunnel/jobs/http_api_to_doris
-
-cd /opt/seatunnel/jobs/http_api_to_doris
-```
-
-最终目录：
+目标配置文件：
 
 ```text
-/opt/seatunnel/jobs/http_api_to_doris/
-├── http_to_doris.conf
-├── run.sh
-└── logs/
+/opt/seatunnel/jobs/http_api_to_doris/http_api_to_doris.conf
 ```
 
-创建日志目录：
-
-```bash
-mkdir -p logs
-```
-
----
-
-# 06. 编写 SeaTunnel 配置文件
-
-文件：
+计划包含：
 
 ```text
-/opt/seatunnel/jobs/http_api_to_doris/http_to_doris.conf
+env
+source
+transform
+sink
 ```
 
-配置内容：
+### Source
 
-```hocon
-env {
-  parallelism = 1
-  job.mode = "BATCH"
-}
+目标：
 
-source {
-  Http {
-    plugin_output = "http_access_event"
+- HTTP POST。
+- URL 指向 iPaaS API。
+- 请求 Body 为 `{}`。
+- Content-Type 为 application/json。
+- 读取业务事件数组。
 
-    url = "http://10.2.1.31:30080/ipaas/public/API_lSWrC"
+### Transform
 
-    method = "POST"
+目标：
 
-    headers {
-      Content-Type = "application/json"
-    }
+- 提取需要的业务字段。
+- 统一字段名称。
+- 转换时间类型。
+- 转换数值类型。
+- 过滤无效记录。
 
-    body = "{}"
+### Sink
 
-    format = "json"
+目标：
 
-    # 直接从 JSON 数组中提取每条门禁记录
-    content_field = "$.data.list[*]"
+- 连接 Doris。
+- 写入 `demo_dw.dwd_access_event`。
+- 使用 `event_id` 作为业务唯一标识。
 
-    schema = {
-      fields {
-        eventId = string
-        eventName = string
-        eventTime = string
-        personId = string
-        cardNo = string
-        personName = string
-        orgIndexCode = string
-        orgName = string
-        doorName = string
-        doorIndexCode = string
-        doorRegionIndexCode = string
-        picUri = string
-        svrIndexCode = string
-        eventType = int
-        inAndOutType = int
-        readerDevIndexCode = string
-        readerDevName = string
-        devIndexCode = string
-        devName = string
-        identityCardUri = string
-        receiveTime = string
-        jobNo = string
-        studentId = string
-        certNo = string
-      }
-    }
-
-    connect_timeout_ms = 30000
-    socket_timeout_ms = 120000
-
-    retry = 3
-    retry_backoff_multiplier_ms = 1000
-    retry_backoff_max_ms = 10000
-
-    common-options {
-      send_timeout_ms = 120000
-    }
-  }
-}
-
-transform {
-  Sql {
-    plugin_input = "http_access_event"
-    plugin_output = "access_event_clean"
-
-    query = """
-      SELECT
-        eventId AS event_id,
-        eventName AS event_name,
-        eventTime AS event_time,
-        personId AS person_id,
-        cardNo AS card_no,
-        personName AS person_name,
-        orgIndexCode AS org_index_code,
-        orgName AS org_name,
-        doorName AS door_name,
-        doorIndexCode AS door_index_code,
-        doorRegionIndexCode AS door_region_index_code,
-        picUri AS pic_uri,
-        svrIndexCode AS svr_index_code,
-        eventType AS event_type,
-        inAndOutType AS in_and_out_type,
-        readerDevIndexCode AS reader_dev_index_code,
-        readerDevName AS reader_dev_name,
-        devIndexCode AS dev_index_code,
-        devName AS dev_name,
-        identityCardUri AS identity_card_uri,
-        receiveTime AS receive_time,
-        jobNo AS job_no,
-        studentId AS student_id
-      FROM http_access_event
-      WHERE eventId IS NOT NULL
-    """
-  }
-}
-
-sink {
-  Doris {
-    plugin_input = "access_event_clean"
-
-    fenodes = "DORIS_FE_IP:8030"
-
-    username = "root"
-    password = "DORIS_PASSWORD"
-
-    database = "demo_dw"
-    table = "ods_access_event"
-
-    sink.enable-2pc = true
-    sink.label-prefix = "http_access_event"
-
-    doris.config {
-      format = "json"
-      read_json_by_line = "true"
-    }
-  }
-}
-```
-
-注意：
-
-1. 将 `DORIS_FE_IP` 替换为实际 FE IP。
-2. 将 `DORIS_PASSWORD` 替换为 Doris 密码。
-3. 以上配置假设 API 直接返回 `code/msg/data/list` 结构。
-4. `content_field` 负责将 `data.list` 数组中的每个对象提取为一条 SeaTunnel 数据记录。
-5. `Sql` Transform 负责字段映射和筛选，不再需要 Python 转换 JSON。
-6. `certNo` 仅作为源端字段解析，不进入 SQL 输出字段和 Doris 表。
-7. 如果接口返回外层 `success/body` 包装而不是直接业务 JSON，需要先调整 JSON 提取路径；不能直接沿用本配置。
-
-`Http Source` 的 `content_field`、POST Body、分页和 JSON Schema 参数均来自 SeaTunnel 3.1.0 官方文档；SQL Transform 使用官方的 `plugin_input`、`plugin_output` 和 SQL 查询方式。
+**本节暂不填写未经确认的 HTTP Source 配置项。完成第 6、7 节验证后，再生成可运行的配置。**
 
 ---
 
-# 07. 配置 Doris 连接
+## 10. 第五阶段：SeaTunnel 启动脚本
 
-修改配置：
-
-```bash
-vi /opt/seatunnel/jobs/http_api_to_doris/http_to_doris.conf
-```
-
-将：
-
-```hocon
-fenodes = "DORIS_FE_IP:8030"
-```
-
-改为实际 Doris FE 地址。
-
-例如：
-
-```hocon
-fenodes = "10.2.1.120:8030"
-```
-
-用户名、密码按实际环境填写。
-
-检查 dw-etl01 是否能访问 Doris：
-
-```bash
-nc -zv DORIS_FE_IP 8030
-nc -zv DORIS_FE_IP 9030
-```
-
-SeaTunnel Doris Sink 通过 Stream Load 写入数据，因此除了 FE 地址，还要确认 Doris BE 的 HTTP 地址能够被 `dw-etl01` 访问。
-
----
-
-# 08. 编写 SeaTunnel 启动脚本
-
-文件：
+目标脚本：
 
 ```text
 /opt/seatunnel/jobs/http_api_to_doris/run.sh
 ```
 
-脚本：
+脚本职责：
+
+1. 设置 SeaTunnel 环境。
+2. 检查配置文件。
+3. 执行 SeaTunnel Local。
+4. 保存执行日志。
+5. 返回 SeaTunnel 的执行状态。
+
+启动命令最终采用：
 
 ```bash
-#!/bin/bash
-
-set -Eeuo pipefail
-
-WORK_DIR="/opt/seatunnel/jobs/http_api_to_doris"
-SEATUNNEL_HOME="/opt/seatunnel"
-
-CONFIG_FILE="${WORK_DIR}/http_to_doris.conf"
-LOG_DIR="${WORK_DIR}/logs"
-
-mkdir -p "${LOG_DIR}"
-
-RUN_TIME=$(date '+%Y%m%d_%H%M%S')
-LOG_FILE="${LOG_DIR}/http_to_doris_${RUN_TIME}.log"
-
-echo "=================================================="
-echo "SeaTunnel HTTP API -> Doris"
-echo "开始时间：$(date '+%F %T')"
-echo "=================================================="
-
-if [[ ! -f "${CONFIG_FILE}" ]]; then
-    echo "[ERROR] 配置文件不存在：${CONFIG_FILE}"
-    exit 1
-fi
-
-cd "${SEATUNNEL_HOME}"
-
-echo "[INFO] 开始执行 SeaTunnel Local"
-echo "[INFO] 配置文件：${CONFIG_FILE}"
-
-./bin/seatunnel.sh \
-    --config "${CONFIG_FILE}" \
-    -m local \
-    2>&1 | tee "${LOG_FILE}"
-
-RESULT=${PIPESTATUS[0]}
-
-if [[ ${RESULT} -ne 0 ]]; then
-    echo "[ERROR] SeaTunnel 执行失败，退出码：${RESULT}"
-    exit ${RESULT}
-fi
-
-echo "=================================================="
-echo "[SUCCESS] SeaTunnel 执行成功"
-echo "结束时间：$(date '+%F %T')"
-echo "日志文件：${LOG_FILE}"
-echo "=================================================="
+/opt/seatunnel/bin/seatunnel.sh \
+  --config /opt/seatunnel/jobs/http_api_to_doris/http_api_to_doris.conf \
+  -m local
 ```
 
-设置执行权限：
-
-```bash
-chmod +x /opt/seatunnel/jobs/http_api_to_doris/run.sh
-```
-
-注意：Shell 脚本只负责启动 SeaTunnel，不再负责 HTTP 请求和 JSON 转换。
+正式编写脚本时，还需要验证 SeaTunnel 的退出码和日志路径，确保 DolphinScheduler 能正确识别成功或失败。
 
 ---
 
-# 09. 第一次单独运行 SeaTunnel
+## 11. 第六阶段：DolphinScheduler 工作流
 
-在接入 DolphinScheduler 前，先独立运行。
+工作流名称：
 
-```bash
-cd /opt/seatunnel/jobs/http_api_to_doris
-
-bash run.sh
+```text
+WF_IPAAS_HTTP_TO_DORIS
 ```
 
-观察执行日志。
+节点：
 
-成功时应看到 SeaTunnel 作业正常结束，Doris Sink 没有写入异常。
-
-检查最新日志：
-
-```bash
-ls -ltr /opt/seatunnel/jobs/http_api_to_doris/logs/
+```text
+START
+  |
+  v
+SHELL_SEATUNNEL_HTTP_TO_DORIS
+  |
+  v
+END
 ```
 
-检查 Doris 数据：
+Shell 节点执行：
+
+```bash
+bash /opt/seatunnel/jobs/http_api_to_doris/run.sh
+```
+
+配置要求：
+
+- 执行用户：dolphinscheduler。
+- 不传递 API 响应变量。
+- 不在 Shell 节点中解析大 JSON。
+- SeaTunnel 执行失败时，Shell 返回非零退出码。
+- DolphinScheduler 根据 Shell 执行结果判断任务成功或失败。
+
+---
+
+## 12. 第七阶段：测试验收
+
+| 步骤 | 执行内容 | 预期结果 |
+|---|---|---|
+| 1 | 测试 iPaaS API | HTTP 200 |
+| 2 | 解析双层 JSON | code=0 |
+| 3 | 获取 data.list | 当前测试返回 200 条 |
+| 4 | 检查 HTTP Connector | 确认支持能力 |
+| 5 | SeaTunnel 读取 API | 成功读取业务数据 |
+| 6 | JSON 字段解析 | 字段映射正确 |
+| 7 | Doris Sink | 成功写入 |
+| 8 | Doris 查询 | 查询到测试记录 |
+| 9 | DolphinScheduler 调度 | 工作流执行成功 |
+| 10 | 异常测试 | 失败时能够正确返回错误状态 |
+
+Doris 验证：
 
 ```sql
 SELECT COUNT(*)
-FROM demo_dw.ods_access_event;
+FROM demo_dw.dwd_access_event;
 ```
 
-查看部分记录：
+查看最新事件：
 
 ```sql
 SELECT
     event_id,
     event_name,
     event_time,
-    person_id,
     person_name,
+    org_name,
     door_name,
-    event_type,
     in_and_out_type
-FROM demo_dw.ods_access_event
+FROM demo_dw.dwd_access_event
 ORDER BY event_time DESC
 LIMIT 20;
 ```
 
 ---
 
-# 10. DolphinScheduler 工作流配置
+## 13. 生产化需要考虑的问题
 
-SeaTunnel 单独运行成功后，再接入 DolphinScheduler。
+### 13.1 分页
 
-工作流名称：
-
-```text
-WF_HTTP_API_TO_DORIS
-```
-
-工作流结构：
+当前 API 返回：
 
 ```text
-START
-  |
-SHELL_SEATUNNEL_HTTP_TO_DORIS
-  |
-END
+pageSize = 200
+实际记录数 = 200
 ```
 
-不再创建 HTTP_POST_API 节点。
+需要进一步确认：
 
-## 10.1 创建 Shell 节点
+- 是否支持分页参数。
+- 是否有总记录数。
+- 是否支持按时间范围查询。
+- 是否能查询下一页。
+- 如何判断数据已经全部读取。
 
-节点名称：
+不能默认每次只读取 200 条就代表全部数据。
 
-```text
-SHELL_SEATUNNEL_HTTP_TO_DORIS
-```
+### 13.2 增量同步
 
-节点类型：
+建议后续以事件时间或 API 支持的更新时间作为增量条件。
 
-```text
-SHELL
-```
+需要保存上次成功同步的水位，避免重复读取大量历史数据。
 
-Shell 脚本：
+### 13.3 数据去重
 
-```bash
-#!/bin/bash
+以 `eventId` 作为事件唯一标识，避免任务重跑产生重复数据。
 
-set -Eeuo pipefail
+### 13.4 敏感数据
 
-bash /opt/seatunnel/jobs/http_api_to_doris/run.sh
-```
+门禁数据包含员工姓名、证件信息等个人信息。
 
-节点参数：
+生产环境应遵循最小化采集原则：
 
-不需要添加任何自定义 IN 参数。
+- 不采集不需要的证件号码。
+- 不在任务日志打印完整 API 响应。
+- 控制 Doris 表的查询权限。
+- 对确需保存的个人信息进行适当保护。
 
-不需要传递：
+### 13.5 失败重试
 
-```text
-${HTTP_POST_API.response}
-```
+需要考虑：
 
-## 10.2 配置执行用户
-
-建议使用：
-
-```text
-dolphinscheduler
-```
-
-检查目录权限：
-
-```bash
-chown -R dolphinscheduler:dolphinscheduler \
-  /opt/seatunnel/jobs/http_api_to_doris
-
-chmod +x \
-  /opt/seatunnel/jobs/http_api_to_doris/run.sh
-```
-
-还需要确认 dolphinscheduler 用户对 `/opt/seatunnel` 有读取和执行权限。
-
-如果 SeaTunnel 作业需要读取配置、Connector 和 JDBC Driver，也必须保证该用户有相应权限。
-
-## 10.3 配置工作流
-
-连接：
-
-```text
-START
-  |
-SHELL_SEATUNNEL_HTTP_TO_DORIS
-  |
-END
-```
-
-先手动运行工作流，确认成功。
-
-成功后再配置定时调度。
-
-例如：
-
-```text
-每天 01:00 执行
-```
-
-具体调度时间可按实际数据同步要求设置。
+- API 请求超时。
+- API 返回业务失败。
+- JSON 解析失败。
+- Doris 写入失败。
+- SeaTunnel 进程异常退出。
+- DolphinScheduler 任务重跑。
 
 ---
 
-# 11. 数据验证
+## 14. 当前实施进度
 
-## 11.1 检查 Doris 数据量
-
-```sql
-SELECT COUNT(*)
-FROM demo_dw.ods_access_event;
-```
-
-## 11.2 检查事件 ID 是否重复
-
-```sql
-SELECT
-    event_id,
-    COUNT(*) AS cnt
-FROM demo_dw.ods_access_event
-GROUP BY event_id
-HAVING COUNT(*) > 1;
-```
-
-使用 UNIQUE KEY 后，重复 event_id 应按唯一键模型更新，而不是保留为多条独立记录。
-
-## 11.3 检查时间字段
-
-```sql
-SELECT
-    event_id,
-    event_time,
-    receive_time
-FROM demo_dw.ods_access_event
-ORDER BY event_time DESC
-LIMIT 20;
-```
-
----
-
-# 12. 常见问题
-
-## 12.1 找不到 HTTP Connector
-
-检查：
-
-```bash
-find /opt/seatunnel/connectors \
-  -maxdepth 1 \
-  -type f \
-  -iname '*http*'
-```
-
-需要安装与 SeaTunnel 3.1.0 对应的 `connector-http-base`。
-
-## 12.2 API 返回 401 或 403
-
-检查 API 是否需要认证 Header、Token 或其他请求参数。
-
-当前案例按已验证的 POST `{}` 配置编写。如果 iPaaS 后续增加认证要求，需要同步调整 HTTP Source 的 headers。
-
-## 12.3 HTTP 连接超时
-
-检查：
-
-```bash
-curl -v \
-  -X POST \
-  'http://10.2.1.31:30080/ipaas/public/API_lSWrC' \
-  -H 'Content-Type: application/json' \
-  -d '{}'
-```
-
-确认 dw-etl01 到 iPaaS 的网络正常。
-
-## 12.4 JSON 字段解析失败
-
-检查 API 是否直接返回：
-
-```json
-{
-  "code": "0",
-  "msg": "success",
-  "data": {
-    "list": []
-  }
-}
-```
-
-如果 API 的真实响应结构不同，调整：
-
-```hocon
-content_field = "$.data.list[*]"
-```
-
-## 12.5 Doris 写入失败
-
-检查：
-
-- FE 8030 是否可达。
-- BE HTTP 端口是否可达。
-- Doris 账号是否有目标库写入权限。
-- Doris 表结构与 SeaTunnel 输出字段是否一致。
-- JDBC Driver 是否正确放入 SeaTunnel 对应的运行类路径。
-
-## 12.6 分页问题
-
-当前已知接口返回：
-
-```json
-{
-  "pageSize": 200,
-  "list": []
-}
-```
-
-但还没有确认接口具体使用什么请求字段分页。
-
-SeaTunnel HTTP Source 支持 `PageNumber` 和 `Cursor` 两种分页模式，但必须知道接口实际的页码参数、每页数量参数及结束条件，才能正确配置。
-
-在拿到 iPaaS API 分页说明之前，本案例先按一次请求返回的数据集运行，不虚构 `pageNo`、`pageSize` 等请求参数。
-
----
-
-# 13. 本案例验收标准
-
-| 序号 | 验收项目 | 预期结果 |
+| 阶段 | 内容 | 状态 |
 |---|---|---|
-| 1 | HTTP Connector | 成功加载 |
-| 2 | HTTP API 请求 | HTTP 200 |
-| 3 | JSON 解析 | 正确提取 data.list |
-| 4 | SQL Transform | 正确完成字段映射 |
-| 5 | Doris Sink | 成功写入 |
-| 6 | Doris 数据验证 | 查询到门禁事件 |
-| 7 | SeaTunnel Local | 独立执行成功 |
-| 8 | DolphinScheduler | Shell 任务执行成功 |
-| 9 | 工作流调度 | 能够按计划自动执行 |
-| 10 | 数据重复验证 | event_id 唯一键生效 |
+| 1 | DolphinScheduler 环境 | 已部署 |
+| 2 | SeaTunnel Local 环境 | 已部署 |
+| 3 | iPaaS API 调用 | 已验证 |
+| 4 | 双层 JSON 解析 | 已验证 |
+| 5 | 200 条业务记录读取 | 已验证 |
+| 6 | HTTP Connector 检查 | 待确认 |
+| 7 | SeaTunnel HTTP Source 配置 | 待验证 |
+| 8 | Doris 目标表 | 待确认/创建 |
+| 9 | SeaTunnel 完整同步 | 待实施 |
+| 10 | DolphinScheduler 工作流 | 待实施 |
 
 ---
 
-# 14. 最终架构说明
+## 15. 下一步执行顺序
 
-本案例中各组件职责：
+按照以下顺序推进，不跳步：
 
-| 组件 | 职责 |
-|---|---|
-| 得帆 iPaaS | 提供门禁事件 API |
-| SeaTunnel HTTP Source | 调用 API，读取数据 |
-| SeaTunnel SQL Transform | 数据提取、转换和字段映射 |
-| SeaTunnel Doris Sink | 批量写入 Doris |
-| DolphinScheduler | 作业编排、定时调度、失败告警 |
-| Doris | 存储门禁事件 ODS 数据 |
+1. 检查 SeaTunnel 3.1.0 的 HTTP Connector。
+2. 确认 HTTP POST 和 JSON 解析能力。
+3. 确认如何解析外层 body 字符串。
+4. 确定最终 SeaTunnel Source 方案。
+5. 创建 Doris 目标表。
+6. 编写 SeaTunnel 配置。
+7. 单独执行 SeaTunnel，验证 API 到 Doris。
+8. 编写 run.sh。
+9. 创建 DolphinScheduler 工作流。
+10. 完成定时调度和异常重跑测试。
 
-**核心原则：数据由 SeaTunnel 直接采集和处理，DolphinScheduler 只调度，不承担大数据传输。**
+**当前下一步：执行第 6 节的 Connector 检查命令，确认实际安装情况后再继续编写配置。**
