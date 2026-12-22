@@ -116,18 +116,6 @@ nc -zv dw-doris01 8030
 
 echo "===== MySQL 网络 ====="
 nc -zv MYSQL_IP 3306
-```
-
-请将 MYSQL_IP 替换成实际 MySQL 地址。
-
-检查 SeaTunnel 版本：
-
-```bash
-find /opt/seatunnel -maxdepth 2 \
-  -type f -name 'seatunnel*.jar' -o -name 'pom.properties'
-```
-
-实际版本以安装包及启动日志为准，后续 Connector 必须与 SeaTunnel 版本匹配。
 
 
 echo "========== 1. SeaTunnel 目录 =========="
@@ -150,6 +138,21 @@ ls -lah /opt/seatunnel/bin/
 
 echo "========== 7. 配置目录 =========="
 ls -lah /opt/seatunnel/config/
+
+```
+
+请将 MYSQL_IP 替换成实际 MySQL 地址。
+
+检查 SeaTunnel 版本：
+
+```bash
+find /opt/seatunnel -maxdepth 2 \
+  -type f -name 'seatunnel*.jar' -o -name 'pom.properties'
+```
+
+实际版本以安装包及启动日志为准，后续 Connector 必须与 SeaTunnel 版本匹配。
+
+
 
 ---
 
