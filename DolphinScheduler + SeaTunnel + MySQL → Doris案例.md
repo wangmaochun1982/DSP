@@ -129,6 +129,28 @@ find /opt/seatunnel -maxdepth 2 \
 
 实际版本以安装包及启动日志为准，后续 Connector 必须与 SeaTunnel 版本匹配。
 
+
+echo "========== 1. SeaTunnel 目录 =========="
+ls -lah /opt/seatunnel
+
+echo "========== 2. Connector 目录 =========="
+ls -lah /opt/seatunnel/connectors/
+
+echo "========== 3. 查找 JDBC Connector =========="
+find /opt/seatunnel -type f -iname '*jdbc*.jar'
+
+echo "========== 4. 查找 Doris Connector =========="
+find /opt/seatunnel -type f -iname '*doris*.jar'
+
+echo "========== 5. 查找 MySQL 驱动 =========="
+find /opt/seatunnel -type f -iname '*mysql*.jar'
+
+echo "========== 6. SeaTunnel 启动脚本 =========="
+ls -lah /opt/seatunnel/bin/
+
+echo "========== 7. 配置目录 =========="
+ls -lah /opt/seatunnel/config/
+
 ---
 
 ## 3. 准备 MySQL 测试数据
