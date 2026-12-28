@@ -88,12 +88,14 @@
 | OpenJDK             | 17（`java-17-openjdk-devel`）                        | 运行用户为 `kafka`，`JAVA_HOME=/usr/lib/jvm/java-17-openjdk` |
 | Apache Kafka        | 4.4.0                                                | 官方二进制包 `kafka_2.13-4.4.0.tgz`                          |
 | 安装目录            | `/opt/kafka-4.4.0`，软链 `/opt/kafka`                | 版本目录保留，便于同版本补丁升级与回滚                       |
-| 配置目录            | `/etc/kafka`                                         | `controller.properties`、`broker.properties`，与二进制分离   |
+| 配置目录            | `/opt/kafka/config`                                  | `controller.properties`、`broker.properties`，放在安装目录的 `config` 下，仅 root 可写 |
 | Controller 数据目录 | `/data/kafka/controller`                             | 存放 KRaft 元数据日志、`meta.properties`                     |
 | Broker 数据目录     | `/data/kafka/broker`                                 | 存放分区日志、`meta.properties`                              |
 | 日志目录            | `/var/log/kafka/controller`、`/var/log/kafka/broker` | 由 systemd 环境变量 `LOG_DIR` 指定，与 `/opt/kafka` 分离     |
 | systemd 单元        | `kafka-controller.service`、`kafka-broker.service`   | 安装在 `/etc/systemd/system/`                                |
 | 运维记录            | `/root/kafka-cluster-id`                             | 记录 Cluster ID，需纳入配置备份与 CMDB                       |
+
+> 说明：`/opt/kafka` 是指向版本目录的软链，`/opt/kafka/config` 实际位于 `/opt/kafka-4.4.0/config` 内。同版本补丁升级切换软链前，必须先把 `controller.properties`、`broker.properties` 复制到新版本目录的 `config` 下（详见 12.2 节）；否则切换后 `/opt/kafka/config` 指向新版本目录，其中只有官方默认模板，服务会因找不到自定义配置而启动失败。
 
 ### 1.4 端口规划
 
@@ -124,11 +126,11 @@
 
 ### 1.6 部署原则
 
-- 配置与二进制分离：`/etc/kafka` 保存配置，`/opt/kafka` 只读运行，数据在 `/data/kafka`，日志在 `/var/log/kafka`。
+- 目录职责清晰：配置在 `/opt/kafka/config`（仅 root 可写，`kafka` 用户与运行进程只读），二进制在 `/opt/kafka` 下只读使用，数据在 `/data/kafka`，日志在 `/var/log/kafka`。
 - 所有进程以非 root 用户 `kafka` 运行，systemd 开启基础沙箱。
 - 所有格式化、扩容、缩容、滚动重启操作必须有检查点，禁止跳过健康检查直接操作下一台。
 - 任何清理数据目录的操作都必须先确认目录、确认进程已停止、确认备份与集群 ID；生产环境禁止使用通配符批量删除数据目录。
-- 变更前备份 `/etc/kafka`、systemd 单元、`/root/kafka-cluster-id`、当前 Controller 的 `directory.id` 列表。
+- 变更前备份 `/opt/kafka/config`、systemd 单元、`/root/kafka-cluster-id`、当前 Controller 的 `directory.id` 列表。
 
 ---
 
@@ -387,13 +389,13 @@ ls -l /opt/kafka
 /opt/kafka/bin/kafka-topics.sh --version
 ```
 
-期望版本输出为 `4.4.0`（具体输出格式以命令实际为准）。`/opt/kafka` 对 `kafka` 用户只读，所有配置修改都在 `/etc/kafka` 进行。
+期望版本输出为 `4.4.0`（具体输出格式以命令实际为准）。`/opt/kafka` 对 `kafka` 用户只读，所有配置修改都在 `/opt/kafka/config` 下由 root 进行。
 
 ### 3.3 创建配置、数据与日志目录
 
 ```bash
 # 配置目录：kafka 用户只读
-install -d -o root -g kafka -m 0750 /etc/kafka
+install -d -o root -g kafka -m 0750 /opt/kafka/config
 
 # 数据目录：位于独立数据盘 /data 下
 install -d -o root -g root -m 0755 /data/kafka
@@ -403,7 +405,7 @@ install -d -o kafka -g kafka -m 0750 /data/kafka/controller /data/kafka/broker
 install -d -o root -g root -m 0755 /var/log/kafka
 install -d -o kafka -g kafka -m 0750 /var/log/kafka/controller /var/log/kafka/broker
 
-ls -ld /opt/kafka /etc/kafka /data/kafka /data/kafka/controller /data/kafka/broker /var/log/kafka/controller /var/log/kafka/broker
+ls -ld /opt/kafka /opt/kafka/config /data/kafka /data/kafka/controller /data/kafka/broker /var/log/kafka/controller /var/log/kafka/broker
 df -hT /data
 ```
 
@@ -411,8 +413,8 @@ df -hT /data
 
 | 目录                              | 属主                | 内容                                         | 写入进程         |
 | --------------------------------- | ------------------- | -------------------------------------------- | ---------------- |
-| `/opt/kafka` → `/opt/kafka-4.4.0` | root:kafka          | 二进制、默认配置模板                         | 无（只读）       |
-| `/etc/kafka`                      | root:kafka（0750）  | `controller.properties`、`broker.properties` | 仅 root 运维修改 |
+| `/opt/kafka` → `/opt/kafka-4.4.0` | root:kafka          | 二进制、libs、默认脚本                       | 无（只读）       |
+| `/opt/kafka/config`               | root:kafka（0750）  | `controller.properties`、`broker.properties` | 仅 root 运维修改 |
 | `/data/kafka/controller`          | kafka:kafka（0750） | KRaft 元数据日志、`meta.properties`          | Controller       |
 | `/data/kafka/broker`              | kafka:kafka（0750） | 分区日志、`meta.properties`                  | Broker           |
 | `/var/log/kafka/controller`       | kafka:kafka（0750） | Controller 运行日志、GC 日志                 | Controller       |
@@ -426,8 +428,8 @@ df -hT /data
 
 每台节点需要两个文件：
 
-- `/etc/kafka/controller.properties`：本机 Controller 进程配置。
-- `/etc/kafka/broker.properties`：本机 Broker 进程配置。
+- `/opt/kafka/config/controller.properties`：本机 Controller 进程配置。
+- `/opt/kafka/config/broker.properties`：本机 Broker 进程配置。
 
 三台主机的差异仅在 `node.id` 和本机监听 IP；`controller.quorum.bootstrap.servers` 三台完全一致，且必须包含全部 3 个 Controller 地址。**任何配置文件中都不要出现 `controller.quorum.voters`。**
 
@@ -439,10 +441,10 @@ df -hT /data
 
 ### 4.2 Controller 配置
 
-在 **kafka01** 上创建 `/etc/kafka/controller.properties`：
+在 **kafka01** 上创建 `/opt/kafka/config/controller.properties`：
 
 ```bash
-cat >/etc/kafka/controller.properties <<'EOF'
+cat >/opt/kafka/config/controller.properties <<'EOF'
 # ============================================================
 # Kafka 4.4.0 KRaft Controller - kafka01 (10.2.1.137)
 # 动态仲裁：只使用 controller.quorum.bootstrap.servers
@@ -466,14 +468,14 @@ metadata.log.dir=/data/kafka/controller
 EOF
 ```
 
-在 **kafka02** 上创建 `/etc/kafka/controller.properties`，在 kafka01 模板基础上只需把以下两处改为：
+在 **kafka02** 上创建 `/opt/kafka/config/controller.properties`，在 kafka01 模板基础上只需把以下两处改为：
 
 ```
 node.id=102
 listeners=CONTROLLER://10.2.1.138:9093
 ```
 
-在 **kafka03** 上创建 `/etc/kafka/controller.properties`，在 kafka01 模板基础上只需把以下两处改为：
+在 **kafka03** 上创建 `/opt/kafka/config/controller.properties`，在 kafka01 模板基础上只需把以下两处改为：
 
 ```
 node.id=103
@@ -496,10 +498,10 @@ Controller 配置要点：
 
 ### 4.3 Broker 配置
 
-在 **kafka01** 上创建 `/etc/kafka/broker.properties`：
+在 **kafka01** 上创建 `/opt/kafka/config/broker.properties`：
 
 ```bash
-cat >/etc/kafka/broker.properties <<'EOF'
+cat >/opt/kafka/config/broker.properties <<'EOF'
 # ============================================================
 # Kafka 4.4.0 Broker - kafka01 (10.2.1.137)
 # ============================================================
@@ -545,7 +547,7 @@ log.retention.hours=168
 EOF
 ```
 
-在 **kafka02** 上创建 `/etc/kafka/broker.properties`，把以下三处改为：
+在 **kafka02** 上创建 `/opt/kafka/config/broker.properties`，把以下三处改为：
 
 ```
 node.id=2
@@ -553,7 +555,7 @@ listeners=PLAINTEXT://10.2.1.138:9092
 advertised.listeners=PLAINTEXT://10.2.1.138:9092
 ```
 
-在 **kafka03** 上创建 `/etc/kafka/broker.properties`，把以下三处改为：
+在 **kafka03** 上创建 `/opt/kafka/config/broker.properties`，把以下三处改为：
 
 ```
 node.id=3
@@ -587,19 +589,19 @@ Broker 配置要点：
 在三台节点上分别执行：
 
 ```bash
-chown root:kafka /etc/kafka/controller.properties /etc/kafka/broker.properties
-chmod 0640 /etc/kafka/controller.properties /etc/kafka/broker.properties
-chmod 0750 /etc/kafka
+chown root:kafka /opt/kafka/config/controller.properties /opt/kafka/config/broker.properties
+chmod 0640 /opt/kafka/config/controller.properties /opt/kafka/config/broker.properties
+chmod 0750 /opt/kafka/config
 
 # 检查 node.id：kafka01 应看到 controller=101、broker=1
-grep -H '^node.id=' /etc/kafka/*.properties
+grep -H '^node.id=' /opt/kafka/config/*.properties
 
 # 检查没有静态 voter 配置；期望输出“OK”
-grep -RE '^[[:space:]]*controller\.quorum\.voters[[:space:]]*=' /etc/kafka/*.properties \
+grep -RE '^[[:space:]]*controller\.quorum\.voters[[:space:]]*=' /opt/kafka/config/*.properties \
   && echo "ERROR: 发现静态 voters 配置" || echo "OK: 未配置静态 voters"
 
 # 检查 bootstrap 列表完整且一致
-grep -H '^controller.quorum.bootstrap.servers=' /etc/kafka/*.properties
+grep -H '^controller.quorum.bootstrap.servers=' /opt/kafka/config/*.properties
 
 # 检查数据目录当前为空（全新安装）
 ls -la /data/kafka/controller /data/kafka/broker
@@ -607,11 +609,11 @@ ls -la /data/kafka/controller /data/kafka/broker
 
 `node.id` 对照检查：
 
-| 主机    | `grep '^node.id=' /etc/kafka/*.properties` 期望输出          |
+| 主机    | `grep '^node.id=' /opt/kafka/config/*.properties` 期望输出   |
 | ------- | ------------------------------------------------------------ |
-| kafka01 | `/etc/kafka/broker.properties:node.id=1`；`/etc/kafka/controller.properties:node.id=101` |
-| kafka02 | `/etc/kafka/broker.properties:node.id=2`；`/etc/kafka/controller.properties:node.id=102` |
-| kafka03 | `/etc/kafka/broker.properties:node.id=3`；`/etc/kafka/controller.properties:node.id=103` |
+| kafka01 | `/opt/kafka/config/broker.properties:node.id=1`；`/opt/kafka/config/controller.properties:node.id=101` |
+| kafka02 | `/opt/kafka/config/broker.properties:node.id=2`；`/opt/kafka/config/controller.properties:node.id=102` |
+| kafka03 | `/opt/kafka/config/broker.properties:node.id=3`；`/opt/kafka/config/controller.properties:node.id=103` |
 
 ---
 
@@ -624,7 +626,7 @@ ls -la /data/kafka/controller /data/kafka/broker
 - **不配置 `ExecStop`**：不使用 `kafka-server-stop.sh`，避免同机两个进程被一起误杀。systemd 默认向主 PID 发送 SIGTERM，Kafka 会执行优雅关闭。
 - `LOG_DIR` 分别指向 `/var/log/kafka/controller` 和 `/var/log/kafka/broker`，使 `server.log`、GC 日志等按进程隔离，不写入 `/opt/kafka`。
 - `KAFKA_HEAP_OPTS` 固定堆大小，避免运行期扩缩堆造成停顿：Controller 2 GB，Broker 8 GB（按主机内存调整）。
-- `ProtectSystem=strict` + `ReadWritePaths`：`/opt/kafka`、`/etc/kafka`、`/usr` 等对进程只读；仅开放各自的数据与日志目录写权限。
+- `ProtectSystem=strict` + `ReadWritePaths`：`/opt/kafka`（含 `/opt/kafka/config`）、`/usr`、`/etc` 等系统路径对进程只读；仅开放各自的数据与日志目录写权限。
 - `RequiresMountsFor=/data/kafka`：数据盘未挂载时服务不启动，避免数据落到根分区。
 - Broker 单元通过 `Wants=kafka-controller.service` 与 `After=kafka-controller.service` 保证开机时先启动本机 Controller、停止时先停 Broker。
 - `LimitNOFILE=100000`、`LimitNPROC=65536` 满足 Kafka 文件描述符与线程需求。
@@ -652,7 +654,7 @@ Environment="JAVA_HOME=/usr/lib/jvm/java-17-openjdk"
 Environment="LOG_DIR=/var/log/kafka/controller"
 Environment="KAFKA_HEAP_OPTS=-Xms2G -Xmx2G"
 
-ExecStart=/opt/kafka/bin/kafka-server-start.sh /etc/kafka/controller.properties
+ExecStart=/opt/kafka/bin/kafka-server-start.sh /opt/kafka/config/controller.properties
 
 # 不配置 ExecStop：由 systemd 直接向 Java 主进程发送 SIGTERM，执行 Kafka 优雅关闭
 KillMode=mixed
@@ -708,7 +710,7 @@ Environment="JAVA_HOME=/usr/lib/jvm/java-17-openjdk"
 Environment="LOG_DIR=/var/log/kafka/broker"
 Environment="KAFKA_HEAP_OPTS=-Xms8G -Xmx8G"
 
-ExecStart=/opt/kafka/bin/kafka-server-start.sh /etc/kafka/broker.properties
+ExecStart=/opt/kafka/bin/kafka-server-start.sh /opt/kafka/config/broker.properties
 
 # 不配置 ExecStop：由 systemd 直接向 Java 主进程发送 SIGTERM，执行 Kafka 优雅关闭
 KillMode=mixed
@@ -808,7 +810,7 @@ echo "$CLUSTER_ID"
 /opt/kafka/bin/kafka-storage.sh format \
   --cluster-id "$CLUSTER_ID" \
   --standalone \
-  --config /etc/kafka/controller.properties
+  --config /opt/kafka/config/controller.properties
 ```
 
 `--standalone` 的作用（官方 KRaft 文档）：
@@ -863,7 +865,7 @@ echo "$CLUSTER_ID"
 
 /opt/kafka/bin/kafka-storage.sh format \
   --cluster-id "$CLUSTER_ID" \
-  --config /etc/kafka/controller.properties \
+  --config /opt/kafka/config/controller.properties \
   --no-initial-controllers
 
 systemctl enable --now kafka-controller
@@ -885,7 +887,7 @@ systemctl status kafka-controller --no-pager
 
 ```bash
 /opt/kafka/bin/kafka-metadata-quorum.sh \
-  --command-config /etc/kafka/controller.properties \
+  --command-config /opt/kafka/config/controller.properties \
   --bootstrap-controller 10.2.1.137:9093 \
   add-controller
 ```
@@ -923,7 +925,7 @@ echo "$CLUSTER_ID"
 
 /opt/kafka/bin/kafka-storage.sh format \
   --cluster-id "$CLUSTER_ID" \
-  --config /etc/kafka/controller.properties \
+  --config /opt/kafka/config/controller.properties \
   --no-initial-controllers
 
 systemctl enable --now kafka-controller
@@ -941,7 +943,7 @@ systemctl status kafka-controller --no-pager
 
 ```bash
 /opt/kafka/bin/kafka-metadata-quorum.sh \
-  --command-config /etc/kafka/controller.properties \
+  --command-config /opt/kafka/config/controller.properties \
   --bootstrap-controller 10.2.1.137:9093 \
   add-controller
 ```
@@ -989,7 +991,7 @@ echo "$CLUSTER_ID"
 
 /opt/kafka/bin/kafka-storage.sh format \
   --cluster-id "$CLUSTER_ID" \
-  --config /etc/kafka/broker.properties
+  --config /opt/kafka/config/broker.properties
 
 systemctl enable --now kafka-broker
 systemctl status kafka-broker --no-pager
@@ -1003,7 +1005,7 @@ echo "$CLUSTER_ID"
 
 /opt/kafka/bin/kafka-storage.sh format \
   --cluster-id "$CLUSTER_ID" \
-  --config /etc/kafka/broker.properties
+  --config /opt/kafka/config/broker.properties
 
 systemctl enable --now kafka-broker
 systemctl status kafka-broker --no-pager
@@ -1017,7 +1019,7 @@ echo "$CLUSTER_ID"
 
 /opt/kafka/bin/kafka-storage.sh format \
   --cluster-id "$CLUSTER_ID" \
-  --config /etc/kafka/broker.properties
+  --config /opt/kafka/config/broker.properties
 
 systemctl enable --now kafka-broker
 systemctl status kafka-broker --no-pager
@@ -1091,8 +1093,8 @@ systemctl show kafka-controller -p LimitNOFILE -p MainPID
 
 ```bash
 systemctl is-enabled kafka-controller kafka-broker
-grep -H '^node.id=' /etc/kafka/*.properties
-grep -RE '^[[:space:]]*controller\.quorum\.voters[[:space:]]*=' /etc/kafka/*.properties \
+grep -H '^node.id=' /opt/kafka/config/*.properties
+grep -RE '^[[:space:]]*controller\.quorum\.voters[[:space:]]*=' /opt/kafka/config/*.properties \
   && echo "ERROR" || echo "OK: no static voters"
 ```
 
@@ -1368,7 +1370,7 @@ systemctl restart kafka-controller
    export CLUSTER_ID="$(cat /root/kafka-cluster-id)"   # 从运维台账/备份获取同一 Cluster ID
    /opt/kafka/bin/kafka-storage.sh format \
      --cluster-id "$CLUSTER_ID" \
-     --config /etc/kafka/controller.properties \
+     --config /opt/kafka/config/controller.properties \
      --no-initial-controllers
    
    systemctl enable --now kafka-controller
@@ -1387,7 +1389,7 @@ systemctl restart kafka-controller
 
    ```bash
    /opt/kafka/bin/kafka-metadata-quorum.sh \
-     --command-config /etc/kafka/controller.properties \
+     --command-config /opt/kafka/config/controller.properties \
      --bootstrap-controller 10.2.1.137:9093 \
      add-controller
    ```
@@ -1456,7 +1458,7 @@ systemctl restart kafka-controller
    ```bash
    /opt/kafka/bin/kafka-storage.sh format \
      --cluster-id "$CLUSTER_ID" \
-     --config /etc/kafka/broker.properties
+     --config /opt/kafka/config/broker.properties
    systemctl enable --now kafka-broker
    ```
 
@@ -1471,7 +1473,7 @@ systemctl restart kafka-controller
 | 现象 / 日志关键字                                            | 可能原因                                                     | 处理                                                         |
 | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | 启动报 `InconsistentClusterIdException` 或 Cluster ID 不匹配 | 格式化时用了不同 Cluster ID；目录来自其他集群                | 停止进程；确认目标为空目录后，用正确 `$CLUSTER_ID` 重新格式化；**禁止手工改 `meta.properties`** |
-| `Node id ... is already in use` / Broker 无法注册            | 两台主机用了相同 `node.id`，或旧进程仍存活                   | 检查三台 `grep '^node.id=' /etc/kafka/*.properties`；检查 `ps -ef \| grep kafka.Kafka`；确保同机两个进程 ID 分别为 101-103 与 1-3 |
+| `Node id ... is already in use` / Broker 无法注册            | 两台主机用了相同 `node.id`，或旧进程仍存活                   | 检查三台 `grep '^node.id=' /opt/kafka/config/*.properties`；检查 `ps -ef \| grep kafka.Kafka`；确保同机两个进程 ID 分别为 101-103 与 1-3 |
 | Controller 无法选主、`describe --status` 无 Leader           | 9093 被防火墙拦截；`controller.quorum.bootstrap.servers` 不一致；只启动了 1/3 Controller；配置了静态 voter 列表导致误格式化 | 检查 `ss -lntp`、`firewall-cmd --list-rich-rules`、三台 bootstrap 列表；查 `journalctl -u kafka-controller`；必要时第 6 章重新初始化空目录 |
 | `kraft.version` 为 0 或缺失                                  | 格式化用了静态方式或旧数据目录                               | 新集群确认 `controller.properties` 无 `controller.quorum.voters` 且使用 `--standalone`/`--no-initial-controllers`；不要在生产数据目录上试错 |
 | 启动报 `Address already in use`                              | 9092/9093 被占用，或配置 IP 不属于本机                       | `ss -lntp \| grep -E ':(9092\|9093)\b'`；核对 `ip -br addr` 与 `listeners` |
@@ -1564,7 +1566,7 @@ Kafka 多副本解决的是节点级故障，不解决误删和灾难。以下�
 | ------------------------------- | ------------------------------------------------------------ | ---------------------- |
 | Cluster ID                      | `/root/kafka-cluster-id`、`kafka-cluster.sh cluster-id`      | 初始化时及每次重建后   |
 | Controller 成员与 `directoryId` | `kafka-metadata-quorum.sh describe --status` 的 `CurrentVoters` | 每次扩缩容后及每日巡检 |
-| Kafka 配置                      | `/etc/kafka/controller.properties`、`/etc/kafka/broker.properties` | 每次变更后             |
+| Kafka 配置                      | `/opt/kafka/config/controller.properties`、`/opt/kafka/config/broker.properties` | 每次变更后             |
 | systemd 单元                    | `/etc/systemd/system/kafka-*.service`                        | 每次变更后             |
 | 二进制与校验包                  | `/opt/kafka-4.4.0` 来源包及 SHA-512/GPG 校验记录             | 每次版本变更           |
 | Topic 清单与配置                | `kafka-topics.sh --bootstrap-server ... --describe` 输出     | 每日                   |
@@ -1610,7 +1612,7 @@ BOOTSTRAP=10.2.1.137:9092,10.2.1.138:9092,10.2.1.139:9092
    export CLUSTER_ID="$(cat /root/kafka-cluster-id)"
    /opt/kafka/bin/kafka-storage.sh format \
      --cluster-id "$CLUSTER_ID" \
-     --config /etc/kafka/broker.properties
+     --config /opt/kafka/config/broker.properties
    ```
 
 4. 启动 Broker 并观察副本同步：
@@ -1671,7 +1673,7 @@ BOOTSTRAP=10.2.1.137:9092,10.2.1.138:9092,10.2.1.139:9092
    export CLUSTER_ID="$(cat /root/kafka-cluster-id)"
    /opt/kafka/bin/kafka-storage.sh format \
      --cluster-id "$CLUSTER_ID" \
-     --config /etc/kafka/controller.properties \
+     --config /opt/kafka/config/controller.properties \
      --no-initial-controllers
    
    systemctl start kafka-controller
@@ -1690,7 +1692,7 @@ BOOTSTRAP=10.2.1.137:9092,10.2.1.138:9092,10.2.1.139:9092
 
    ```bash
    /opt/kafka/bin/kafka-metadata-quorum.sh \
-     --command-config /etc/kafka/controller.properties \
+     --command-config /opt/kafka/config/controller.properties \
      --bootstrap-controller 10.2.1.138:9093 \
      add-controller
    ```
@@ -1703,7 +1705,7 @@ BOOTSTRAP=10.2.1.137:9092,10.2.1.138:9092,10.2.1.139:9092
    export CLUSTER_ID="$(cat /root/kafka-cluster-id)"
    /opt/kafka/bin/kafka-storage.sh format \
      --cluster-id "$CLUSTER_ID" \
-     --config /etc/kafka/broker.properties
+     --config /opt/kafka/config/broker.properties
    
    systemctl start kafka-broker
    ```
@@ -1753,7 +1755,7 @@ BOOTSTRAP=10.2.1.137:9092,10.2.1.138:9092,10.2.1.139:9092
 - 将 Kafka 部署在独立 VLAN/安全域；通过防火墙/安全组只允许业务应用网段访问 9092，只允许三台 Kafka 节点访问 9093。
 - 禁止将 9092/9093 映射到公网或办公网；禁止在 Kafka 主机上运行无关服务。
 - SSH 仅允许堡垒机/管理网段登录，使用密钥认证，关闭密码登录；`root` 仅用于受控运维。
-- 以 `kafka` 非 root 用户运行；`/etc/kafka` 权限 0750、配置文件 0640；证书和密钥文件按最小权限管理，禁止提交到代码仓库。
+- 以 `kafka` 非 root 用户运行；`/opt/kafka/config` 权限 0750、配置文件 0640；证书和密钥文件按最小权限管理，禁止提交到代码仓库。
 - SELinux 保持 Enforcing；启用 auditd 或企业主机安全 agent；定期打 OS/JDK 安全补丁，评估 Kafka 4.4.x 安全修复。
 - NTP 必须同步；日志集中采集并设置保留期；监控告警通道不可依赖单一管理员邮箱。
 
@@ -1857,7 +1859,7 @@ super.users=User:kafka-controller;User:kafka-broker;User:kafka-admin
 
 ### 12.2 滚动升级（逐台、双进程）
 
-以升级到 4.4.x 新补丁（例如 4.4.1）为例；新版本二进制先下载、校验、解压到 `/opt/kafka-<new-version>`，先不要切换 `/opt/kafka` 软链。
+以升级到 4.4.x 新补丁（例如 4.4.1）为例；新版本二进制先下载、校验、解压到 `/opt/kafka-<new-version>`，先不要切换 `/opt/kafka` 软链。由于配置位于 `/opt/kafka/config`（随软链指向当前版本目录），**切换软链前必须把自定义的两份 properties 复制到新版本目录的 `config` 下**，并保持属主与权限不变。
 
 每台主机按以下步骤执行，**一次只操作一台主机**：
 
@@ -1872,9 +1874,18 @@ systemctl stop kafka-broker
 # 3) 停本机 Controller，剩余 2/3 仲裁继续工作
 systemctl stop kafka-controller
 
-# 4) 切换二进制软链（先确认新版本目录已校验并解压）
+# 4) 复制配置到新版本目录，再切换二进制软链（先确认新版本目录已校验并解压）
+install -d -o root -g kafka -m 0750 /opt/kafka-4.4.1/config
+install -o root -g kafka -m 0640 \
+  /opt/kafka-4.4.0/config/controller.properties \
+  /opt/kafka-4.4.0/config/broker.properties \
+  /opt/kafka-4.4.1/config/
+# 确认新版本目录下两份配置与旧版本一致
+diff -u /opt/kafka-4.4.0/config/controller.properties /opt/kafka-4.4.1/config/controller.properties
+diff -u /opt/kafka-4.4.0/config/broker.properties /opt/kafka-4.4.1/config/broker.properties
 ln -sfn /opt/kafka-4.4.1 /opt/kafka
 ls -l /opt/kafka
+ls -l /opt/kafka/config/controller.properties /opt/kafka/config/broker.properties
 /opt/kafka/bin/kafka-topics.sh --version
 
 # 5) 先启 Controller，确认 3 个 Voter、Lag=0
@@ -1888,7 +1899,7 @@ systemctl start kafka-broker
 
 逐台重复，直到三台主机的 Controller 与 Broker 全部运行新版本。升级期间始终有 2 台主机完整在线，满足 1 台主机故障容限。
 
-> 升级过程中不要在部分节点未完成时执行元数据版本 finalize；新版本 Broker/Controller 与旧版本混跑时只使用旧版本元数据格式。若使用自动配置管理工具，确保 `systemd` 单元仍指向 `/opt/kafka/bin/kafka-server-start.sh`（软链解析到当前版本）。
+> 升级过程中不要在部分节点未完成时执行元数据版本 finalize；新版本 Broker/Controller 与旧版本混跑时只使用旧版本元数据格式。若使用自动配置管理工具，确保 `systemd` 单元仍指向 `/opt/kafka/bin/kafka-server-start.sh`（软链解析到当前版本），且新版本目录 `config` 下的两份自定义配置已就位。
 
 ### 12.3 完成升级（Finalize）
 
@@ -1906,7 +1917,7 @@ systemctl start kafka-broker
 
 ### 12.4 回滚
 
-- **未 finalize 新元数据版本，且目标仍是 4.4.x**：可将 `/opt/kafka` 软链切回 `/opt/kafka-4.4.0`（或上一个 4.4.x 目录），按 12.2 同样顺序逐台滚动重启回旧二进制；旧二进制必须与当前已格式化的存储目录版本兼容（同一 4.4 系列）。
+- **未 finalize 新元数据版本，且目标仍是 4.4.x**：可将 `/opt/kafka` 软链切回 `/opt/kafka-4.4.0`（或上一个 4.4.x 目录），旧版本目录的 `config` 下已保留原配置，无需重新复制；按 12.2 同样顺序逐台滚动重启回旧二进制；旧二进制必须与当前已格式化的存储目录版本兼容（同一 4.4 系列）。
 - **已 finalize 更高元数据版本**：不支持回滚到旧版本，需向前修复或从备份/跨集群容灾恢复。
 - **不能回滚到 4.3 及更早版本**：KIP-1170 存储目录版本下限 + 4.4 元数据变更，二者都禁止。
 - 回滚前必须评估数据兼容性与客户端协议；不要只回滚部分节点后长期保持混合版本。
@@ -1925,7 +1936,7 @@ systemctl start kafka-broker
 | 动态仲裁    | 第 6 章按顺序执行；`kraft.version=1`；`CurrentVoters`=101/102/103；Lag=0；`directoryId` 已记录台账 | ☐    |
 | Broker      | 3 个 Broker 注册成功；`list-endpoints` 显示正确 3 个 9092 端点 | ☐    |
 | 验收        | 第 7 章 12 项验收全部通过，测试 Topic 已清理                 | ☐    |
-| 监控备份    | JMX/日志/磁盘/仲裁/URP 告警已接入；`/etc/kafka`、unit、Cluster ID、Controller 目录 ID 已备份 | ☐    |
+| 监控备份    | JMX/日志/磁盘/仲裁/URP 告警已接入；`/opt/kafka/config`、unit、Cluster ID、Controller 目录 ID 已备份 | ☐    |
 | 安全        | 已确认网络隔离边界；如需对外/多租户访问，第 10 章加固已完成并复测 | ☐    |
 | 文档        | 运维台账包含主机/IP/ID、Cluster ID、Controller `directoryId`、故障恢复流程、升级回滚流程与联系人 | ☐    |
 
