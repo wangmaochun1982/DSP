@@ -82,18 +82,18 @@
 
 ### 1.3 版本与目录规划
 
-| 组件                | 版本 / 路径                                          | 说明                                                         |
-| ------------------- | ---------------------------------------------------- | ------------------------------------------------------------ |
-| 操作系统            | Rocky Linux 9.9                                      | 最小化安装或按企业基线加固                                   |
-| OpenJDK             | 17（`java-17-openjdk-devel`）                        | 运行用户为 `root`（本方案全程使用 root 部署与运行），`JAVA_HOME=/usr/lib/jvm/java-17-openjdk` |
-| Apache Kafka        | 4.4.0                                                | 官方二进制包 `kafka_2.13-4.4.0.tgz`                          |
-| 安装目录            | `/opt/kafka-4.4.0`，软链 `/opt/kafka`                | 版本目录保留，便于同版本补丁升级与回滚                       |
-| 配置目录            | `/opt/kafka/config`                                  | `controller.properties`、`broker.properties`，放在安装目录的 `config` 下，仅 root 可写 |
-| Controller 数据目录 | `/data/kafka/controller`                             | 存放 KRaft 元数据日志、`meta.properties`                     |
-| Broker 数据目录     | `/data/kafka/broker`                                 | 存放分区日志、`meta.properties`                              |
-| 日志目录            | `/var/log/kafka/controller`、`/var/log/kafka/broker` | 由 systemd 环境变量 `LOG_DIR` 指定，与 `/opt/kafka` 分离     |
-| systemd 单元        | `kafka-controller.service`、`kafka-broker.service`   | 安装在 `/etc/systemd/system/`                                |
-| 运维记录            | `/root/kafka-cluster-id`                             | 记录 Cluster ID，需纳入配置备份与 CMDB                       |
+| 组件                | 版本 / 路径                                              | 说明                                                         |
+| ------------------- | -------------------------------------------------------- | ------------------------------------------------------------ |
+| 操作系统            | Rocky Linux 9.9                                          | 最小化安装或按企业基线加固                                   |
+| OpenJDK             | 17（`java-17-openjdk-devel`）                            | 运行用户为 `root`（本方案全程使用 root 部署与运行），`JAVA_HOME=/usr/lib/jvm/java-17-openjdk` |
+| Apache Kafka        | 4.4.0                                                    | 官方二进制包 `kafka_2.13-4.4.0.tgz`                          |
+| 安装目录            | `/opt/kafka-4.4.0`，软链 `/opt/kafka`                    | 版本目录保留，便于同版本补丁升级与回滚                       |
+| 配置目录            | `/opt/kafka/config`                                      | `controller.properties`、`broker.properties`，放在安装目录的 `config` 下，仅 root 可写 |
+| Controller 数据目录 | `/data/kafka/controller`                                 | 存放 KRaft 元数据日志、`meta.properties`                     |
+| Broker 数据目录     | `/data/kafka/broker`                                     | 存放分区日志、`meta.properties`                              |
+| 日志目录            | `/data/kafka/logs/controller`、`/data/kafka/logs/broker` | 由 systemd 环境变量 `LOG_DIR` 指定，与数据同盘、独立子目录，并通过滚动策略限制总大小 |
+| systemd 单元        | `kafka-controller.service`、`kafka-broker.service`       | 安装在 `/etc/systemd/system/`                                |
+| 运维记录            | `/root/kafka-cluster-id`                                 | 记录 Cluster ID，需纳入配置备份与 CMDB                       |
 
 > 说明：`/opt/kafka` 是指向版本目录的软链，`/opt/kafka/config` 实际位于 `/opt/kafka-4.4.0/config` 内。同版本补丁升级切换软链前，必须先把 `controller.properties`、`broker.properties` 复制到新版本目录的 `config` 下（详见 12.2 节）；否则切换后 `/opt/kafka/config` 指向新版本目录，其中只有官方默认模板，服务会因找不到自定义配置而启动失败。
 
@@ -126,7 +126,7 @@
 
 ### 1.6 部署原则
 
-- 目录职责清晰：配置在 `/opt/kafka/config`（属主 root:root，目录 0700、配置文件 0600），二进制在 `/opt/kafka` 下只读使用，数据在 `/data/kafka`，日志在 `/var/log/kafka`。
+- 目录职责清晰：配置在 `/opt/kafka/config`（属主 root:root，目录 0700、配置文件 0600），二进制在 `/opt/kafka` 下只读使用，数据在 `/data/kafka/{controller,broker}`，日志在 `/data/kafka/logs/{controller,broker}`。
 - 所有进程以 `root` 运行（按要求不创建 `kafka` 用户）；systemd 开启 `ProtectSystem=strict` 等基础沙箱，并按第 10 章收紧 root 运行边界。
 - 所有格式化、扩容、缩容、滚动重启操作必须有检查点，禁止跳过健康检查直接操作下一台。
 - 任何清理数据目录的操作都必须先确认目录、确认进程已停止、确认备份与集群 ID；生产环境禁止使用通配符批量删除数据目录。
@@ -148,8 +148,9 @@
 | 内存     | 64 GB / 节点                    | Controller 堆 2 GB + Broker 堆 8 GB，其余留给操作系统 Page Cache |
 | 数据盘   | NVMe SSD，单节点可用容量 ≥ 4 TB | 独立挂载 `/data`；容量按本节下方公式核算                     |
 | 网络     | 10 GbE，节点间 RTT < 1 ms       | 1 GbE 仅适用于低吞吐场景；Controller 元数据对延迟敏感        |
-| 系统盘   | 200 GB                          | 存放 OS、`/opt/kafka`、`/var/log/kafka`，与数据盘分离        |
+| 系统盘   | 200 GB                          | 存放 OS、`/opt/kafka`、`/var/log/journal`（journald 上限内），与数据盘分离 |
 | 文件系统 | XFS                             | 挂载选项建议 `noatime`；禁止使用 NFS/CIFS 存放 Kafka 数据    |
+| 日志空间 | 约 5 GB / 节点                  | `/data/kafka/logs` 存放运行日志与 GC 日志，已通过滚动策略封顶（见 8.6 节），在数据容量外预留即可 |
 
 **磁盘容量核算公式：**
 
@@ -402,24 +403,23 @@ install -d -o root -g root -m 0700 /opt/kafka/config
 install -d -o root -g root -m 0755 /data/kafka
 install -d -o root -g root -m 0750 /data/kafka/controller /data/kafka/broker
 
-# 日志目录
-install -d -o root -g root -m 0755 /var/log/kafka
-install -d -o root -g root -m 0750 /var/log/kafka/controller /var/log/kafka/broker
+# 日志目录：与数据同盘，独立 logs 子目录，避免写入版本安装目录
+install -d -o root -g root -m 0750 /data/kafka/logs /data/kafka/logs/controller /data/kafka/logs/broker
 
-ls -ld /opt/kafka /opt/kafka/config /data/kafka /data/kafka/controller /data/kafka/broker /var/log/kafka/controller /var/log/kafka/broker
+ls -ld /opt/kafka /opt/kafka/config /data/kafka /data/kafka/controller /data/kafka/broker /data/kafka/logs /data/kafka/logs/controller /data/kafka/logs/broker
 df -hT /data
 ```
 
 目录与进程对应关系：
 
-| 目录                              | 属主              | 内容                                         | 写入进程           |
-| --------------------------------- | ----------------- | -------------------------------------------- | ------------------ |
-| `/opt/kafka` → `/opt/kafka-4.4.0` | root:root         | 二进制、libs、默认脚本                       | 无（只读）         |
-| `/opt/kafka/config`               | root:root（0700） | `controller.properties`、`broker.properties` | 仅 root 运维修改   |
-| `/data/kafka/controller`          | root:root（0750） | KRaft 元数据日志、`meta.properties`          | Controller（root） |
-| `/data/kafka/broker`              | root:root（0750） | 分区日志、`meta.properties`                  | Broker（root）     |
-| `/var/log/kafka/controller`       | root:root（0750） | Controller 运行日志、GC 日志                 | Controller（root） |
-| `/var/log/kafka/broker`           | root:root（0750） | Broker 运行日志、GC 日志                     | Broker（root）     |
+| 目录                              | 属主              | 内容                                             | 写入进程           |
+| --------------------------------- | ----------------- | ------------------------------------------------ | ------------------ |
+| `/opt/kafka` → `/opt/kafka-4.4.0` | root:root         | 二进制、libs、默认脚本                           | 无（只读）         |
+| `/opt/kafka/config`               | root:root（0700） | `controller.properties`、`broker.properties`     | 仅 root 运维修改   |
+| `/data/kafka/controller`          | root:root（0750） | KRaft 元数据日志、`meta.properties`              | Controller（root） |
+| `/data/kafka/broker`              | root:root（0750） | 分区日志、`meta.properties`                      | Broker（root）     |
+| `/data/kafka/logs/controller`     | root:root（0750） | Controller 运行日志、GC 日志（滚动封顶，见 8.6） | Controller（root） |
+| `/data/kafka/logs/broker`         | root:root（0750） | Broker 运行日志、GC 日志（滚动封顶，见 8.6）     | Broker（root）     |
 
 ---
 
@@ -625,7 +625,8 @@ ls -la /data/kafka/controller /data/kafka/broker
 - 两个独立服务：`kafka-controller.service`（Controller 进程）与 `kafka-broker.service`（Broker 进程）。
 - `ExecStart` 直接执行官方启动脚本；该脚本最终 `exec java`，因此 Java 进程就是 systemd 的主进程，SIGTERM 会直接送达 Kafka。
 - **不配置 `ExecStop`**：不使用 `kafka-server-stop.sh`，避免同机两个进程被一起误杀。systemd 默认向主 PID 发送 SIGTERM，Kafka 会执行优雅关闭。
-- `LOG_DIR` 分别指向 `/var/log/kafka/controller` 和 `/var/log/kafka/broker`，使 `server.log`、GC 日志等按进程隔离，不写入 `/opt/kafka`。
+- `LOG_DIR` 分别指向 `/data/kafka/logs/controller` 和 `/data/kafka/logs/broker`，使 `server.log`、GC 日志等按进程隔离；不放在 `/opt/kafka` 下，避免升级切换软链后日志分散在不同版本目录，也避免向只读的二进制/配置目录写入。
+- 显式设置 `KAFKA_GC_LOG_OPTS`：Kafka 启动脚本默认 `-loggc` 会生成 `filecount=10 × filesize=100M`（单进程约 1 GB）的 GC 日志，这里收紧为 `filecount=5 × filesize=50M`（单进程约 250 MB）；Kafka 自身日志由 `config/log4j2.yaml` 按小时滚动并默认保留有限个文件，容量说明见 8.6 节。
 - `KAFKA_HEAP_OPTS` 固定堆大小，避免运行期扩缩堆造成停顿：Controller 2 GB，Broker 8 GB（按主机内存调整）。
 - `ProtectSystem=strict` + `ReadWritePaths`：`/opt/kafka`（含 `/opt/kafka/config`）、`/usr`、`/etc` 等系统路径对进程只读；仅开放各自的数据与日志目录写权限。
 - `RequiresMountsFor=/data/kafka`：数据盘未挂载时服务不启动，避免数据落到根分区。
@@ -653,8 +654,9 @@ Type=simple
 User=root
 Group=root
 Environment="JAVA_HOME=/usr/lib/jvm/java-17-openjdk"
-Environment="LOG_DIR=/var/log/kafka/controller"
+Environment="LOG_DIR=/data/kafka/logs/controller"
 Environment="KAFKA_HEAP_OPTS=-Xms2G -Xmx2G"
+Environment="KAFKA_GC_LOG_OPTS=-Xlog:gc*:file=/data/kafka/logs/controller/gc.log:time,tags:filecount=5,filesize=50M"
 
 ExecStart=/opt/kafka/bin/kafka-server-start.sh /opt/kafka/config/controller.properties
 
@@ -682,7 +684,7 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=/data/kafka/controller /var/log/kafka/controller
+ReadWritePaths=/data/kafka/controller /data/kafka/logs/controller
 
 [Install]
 WantedBy=multi-user.target
@@ -709,8 +711,9 @@ Type=simple
 User=root
 Group=root
 Environment="JAVA_HOME=/usr/lib/jvm/java-17-openjdk"
-Environment="LOG_DIR=/var/log/kafka/broker"
+Environment="LOG_DIR=/data/kafka/logs/broker"
 Environment="KAFKA_HEAP_OPTS=-Xms8G -Xmx8G"
+Environment="KAFKA_GC_LOG_OPTS=-Xlog:gc*:file=/data/kafka/logs/broker/gc.log:time,tags:filecount=5,filesize=50M"
 
 ExecStart=/opt/kafka/bin/kafka-server-start.sh /opt/kafka/config/broker.properties
 
@@ -738,7 +741,7 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=/data/kafka/broker /var/log/kafka/broker
+ReadWritePaths=/data/kafka/broker /data/kafka/logs/broker
 
 [Install]
 WantedBy=multi-user.target
@@ -1479,7 +1482,7 @@ systemctl restart kafka-controller
 | Controller 无法选主、`describe --status` 无 Leader           | 9093 被防火墙拦截；`controller.quorum.bootstrap.servers` 不一致；只启动了 1/3 Controller；配置了静态 voter 列表导致误格式化 | 检查 `ss -lntp`、`firewall-cmd --list-rich-rules`、三台 bootstrap 列表；查 `journalctl -u kafka-controller`；必要时第 6 章重新初始化空目录 |
 | `kraft.version` 为 0 或缺失                                  | 格式化用了静态方式或旧数据目录                               | 新集群确认 `controller.properties` 无 `controller.quorum.voters` 且使用 `--standalone`/`--no-initial-controllers`；不要在生产数据目录上试错 |
 | 启动报 `Address already in use`                              | 9092/9093 被占用，或配置 IP 不属于本机                       | `ss -lntp \| grep -E ':(9092\|9093)\b'`；核对 `ip -br addr` 与 `listeners` |
-| Broker 启动但一直不注册                                      | `controller.quorum.bootstrap.servers` 错误；控制器无多数派；9093 不通；`listeners` 绑定地址不存在 | 先确认 Controller 仲裁健康；从 Broker 主机测试 `nc -vz 10.2.1.137 9093`；检查 Broker 日志 `journalctl -u kafka-broker` 与 `/var/log/kafka/broker/server.log` |
+| Broker 启动但一直不注册                                      | `controller.quorum.bootstrap.servers` 错误；控制器无多数派；9093 不通；`listeners` 绑定地址不存在 | 先确认 Controller 仲裁健康；从 Broker 主机测试 `nc -vz 10.2.1.137 9093`；检查 Broker 日志 `journalctl -u kafka-broker` 与 `/data/kafka/logs/broker/server.log` |
 | 生产报 `NOT_ENOUGH_REPLICAS` / `NotEnoughReplicasException`  | ISR 数量低于 `min.insync.replicas=2`（多台 Broker 下线、网络分区、副本同步滞后） | 恢复 Broker/网络；检查 Topic ISR 与 URP；**不要**通过降低 `min.insync.replicas` 绕过 |
 | Broker 宕机后最初 10～30 秒内生产超时                        | `acks=all` 等原 ISR 中已宕机副本；故障检测窗口               | 客户端设置合理 `delivery.timeout.ms` 与重试；确认 ISR 收缩到 2 后恢复；不要用 `acks=1` 换取表面低延迟 |
 | 磁盘使用率持续升高 / 清理不掉                                | 保留时间过长、单分区写入过大、副本重建、清理线程滞后或外部写入未走 Kafka | `df -h`、检查各 Topic `retention.ms`/`retention.bytes`；不要手工 `rm` 在线 Broker 的日志段；通过扩容或调整 Topic 保留策略处理 |
@@ -1490,16 +1493,26 @@ systemctl restart kafka-controller
 
 **日志位置：**
 
-| 路径                                                         | 内容                                                    |
-| ------------------------------------------------------------ | ------------------------------------------------------- |
-| `/var/log/kafka/controller/server.log`                       | Controller 主日志                                       |
-| `/var/log/kafka/controller/kafkaServer-gc.log`               | Controller JVM GC 日志（脚本默认开启 `-loggc`）         |
-| `/var/log/kafka/broker/server.log`                           | Broker 主日志                                           |
-| `/var/log/kafka/broker/kafkaServer-gc.log`                   | Broker JVM GC 日志                                      |
-| `journalctl -u kafka-controller` / `journalctl -u kafka-broker` | systemd 启动、停止、标准输出/错误                       |
-| `ls /var/log/kafka/controller /var/log/kafka/broker`         | 查看是否有 state-change、authorizer、request 等附加日志 |
+| 路径                                                         | 内容                                                         |
+| ------------------------------------------------------------ | ------------------------------------------------------------ |
+| `/data/kafka/logs/controller/server.log`                     | Controller 主日志                                            |
+| `/data/kafka/logs/controller/gc.log`                         | Controller JVM GC 日志（`KAFKA_GC_LOG_OPTS` 显式指定，单进程上限约 250 MB） |
+| `/data/kafka/logs/broker/server.log`                         | Broker 主日志                                                |
+| `/data/kafka/logs/broker/gc.log`                             | Broker JVM GC 日志（单进程上限约 250 MB）                    |
+| `journalctl -u kafka-controller` / `journalctl -u kafka-broker` | systemd 启动、停止、标准输出/错误                            |
+| `ls /data/kafka/logs/controller /data/kafka/logs/broker`     | 查看是否有 controller、state-change、authorizer、request 等附加日志 |
 
 日志目录中具体文件名随 log4j2 配置可能略有差异，以实际 `ls` 为准；重点是确认两个进程日志目录分离，并纳入企业日志采集。日志目录属主为 `root:root`（0750），采集端需以 root 或具备相应读权限的账号运行。
+
+**日志容量与上限：**
+
+- **不会无限增长，但必须知道上限在哪里**：
+  - `config/log4j2.yaml`（4.4 默认）对 `server.log`、`controller.log`、`state-change.log`、`log-cleaner.log`、`kafka-request.log`、`kafka-authorizer.log` 按小时滚动（`TimeBasedTriggeringPolicy`），未显式配置 `DefaultRolloverStrategy`，Log4j2 默认每个文件模式保留最多 7 个滚动文件。INFO 级别下正常流量每个进程通常在几十 MB/天量级；如果调成 DEBUG/TRACE 或打开请求日志，单个小时文件就可能达到 GB 级，但受 7 个文件上限约束，不会无限写满磁盘。
+  - GC 日志：启动脚本默认 `-loggc` 为 `filecount=10,filesize=100M`，单进程上限约 1 GB；本方案在 systemd 中通过 `KAFKA_GC_LOG_OPTS` 收紧为 `filecount=5,filesize=50M`，单进程约 250 MB，两个进程合计约 500 MB。
+  - 标准输出/错误：两个 unit 的 `StandardOutput/StandardError=journal`，Kafka 的 STDOUT appender 也会把 INFO 日志写入 systemd journal，因此还需限制 journal 占用，在 `/etc/systemd/journald.conf` 设置 `SystemMaxUse=2G` 后执行 `systemctl restart systemd-journald`。
+- 综合来看，正常运行时 `/data/kafka/logs` 一般远小于 1 GB，异常刷日志时也被滚动策略封顶在数 GB 内；规划容量时按每节点预留约 5 GB 即可。
+- 日志放在 `/data/kafka/logs` 与数据共享数据盘，需把该目录纳入磁盘使用率监控与告警（见本章监控表），并确保日志采集端有消费能力；如担心极端情况下日志写满数据盘影响 Broker，可对 `/data/kafka/logs` 单独设置 XFS project quota 或迁移到独立盘。
+- 不建议放在 `/opt/kafka` 下：`/opt/kafka` 是指向版本目录的软链，升级切换后日志会落到新版本目录导致历史日志“消失”、采集路径漂移，并且与 `/opt/kafka` 只读（`ProtectSystem=strict`）的设计冲突。
 
 **监控接入：**
 
@@ -1758,7 +1771,7 @@ BOOTSTRAP=10.2.1.137:9092,10.2.1.138:9092,10.2.1.139:9092
 - 禁止将 9092/9093 映射到公网或办公网；禁止在 Kafka 主机上运行无关服务。
 - SSH 仅允许堡垒机/管理网段登录，使用密钥认证，关闭密码登录；`root` 仅用于受控运维。
 - 本方案按要求以 `root` 运行 Kafka，未创建独立运行用户。root 运行会放大误操作与提权风险，必须用以下措施补偿：`/opt/kafka/config` 权限 0700、配置文件 0600，证书与私钥同样仅 root 可读且禁止提交到代码仓库；SSH 仅允许堡垒机/管理网段且关闭密码登录；启用 auditd 记录 root 命令；systemd 沙箱指令不得删减；
-- 若企业安全基线后续强制要求非 root 运行，按变更窗口新增专用用户，并同步调整目录属主（`/data/kafka`、`/var/log/kafka`、`/opt/kafka/config`）、文件权限与两个 unit 的 `User=`/`Group=`。
+- 若企业安全基线后续强制要求非 root 运行，按变更窗口新增专用用户，并同步调整目录属主（`/data/kafka`（含 `logs`）、`/opt/kafka/config`）、文件权限与两个 unit 的 `User=`/`Group=`。
 - SELinux 保持 Enforcing；启用 auditd 或企业主机安全 agent；定期打 OS/JDK 安全补丁，评估 Kafka 4.4.x 安全修复。
 - NTP 必须同步；日志集中采集并设置保留期；监控告警通道不可依赖单一管理员邮箱。
 
@@ -1939,7 +1952,7 @@ systemctl start kafka-broker
 | 动态仲裁    | 第 6 章按顺序执行；`kraft.version=1`；`CurrentVoters`=101/102/103；Lag=0；`directoryId` 已记录台账 | ☐    |
 | Broker      | 3 个 Broker 注册成功；`list-endpoints` 显示正确 3 个 9092 端点 | ☐    |
 | 验收        | 第 7 章 12 项验收全部通过，测试 Topic 已清理                 | ☐    |
-| 监控备份    | JMX/日志/磁盘/仲裁/URP 告警已接入；`/opt/kafka/config`、unit、Cluster ID、Controller 目录 ID 已备份 | ☐    |
+| 监控备份    | JMX/日志/磁盘/仲裁/URP 告警已接入；`/data/kafka/logs` 纳入磁盘监控，`journald.conf` 的 `SystemMaxUse` 已设置；`/opt/kafka/config`、unit、Cluster ID、Controller 目录 ID 已备份 | ☐    |
 | 安全        | 已确认网络隔离边界；如需对外/多租户访问，第 10 章加固已完成并复测 | ☐    |
 | 文档        | 运维台账包含主机/IP/ID、Cluster ID、Controller `directoryId`、故障恢复流程、升级回滚流程与联系人 | ☐    |
 
