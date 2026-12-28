@@ -106,3 +106,53 @@ Controller 与 Broker 使用独立配置、独立 JVM、独立 systemd 服务和
       MES / ERP / OA / IoT / SeaTunnel
                     │
                   Doris
+
+
+03. 软件与目录规范
+3.1 软件版本
+软件	版本
+Rocky Linux	9.9
+Apache Kafka	4.4.0
+Java	OpenJDK 17
+部署方式	Binary
+服务管理	systemd
+集群协议	KRaft（动态仲裁）
+正式下载前检查 Apache 官方版本支持状态、SHA512 和 PGP 签名。
+
+下载地址：
+
+https://kafka.apache.org/community/downloads/
+
+三台节点必须使用完全相同的 Kafka 4.4.0 发行版。Kafka 4.4.0 引入的存储格式不向前兼容，Broker 版本不能低于格式化其目录时使用的 kafka-storage 工具版本。
+
+
+3.2 目录规范
+程序目录：
+
+```text
+/opt/kafka/
+├── bin/
+├── config/
+│   ├── controller.properties
+│   └── broker.properties
+└── logs/
+数据目录：
+```
+
+```text
+/data/kafka/
+├── controller-meta/
+└── broker-data/
+```
+
+注意：
+
+/data 必须对应独立数据盘。
+
+Controller 和 Broker 不允许共用数据目录。
+
+每个节点的数据目录必须独立。
+
+不要在已有数据目录上重复执行格式化。
+
+
