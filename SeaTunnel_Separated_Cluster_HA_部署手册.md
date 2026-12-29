@@ -1,4 +1,18 @@
+
 # SeaTunnel Separated Cluster 双 Master HA 部署手册
+
+这里要先明确：SeaTunnel Cluster 和 DolphinScheduler 是两个不同层面的东西。
+- DolphinScheduler：负责任务编排、定时调度、依赖关系。
+- SeaTunnel：负责数据采集、转换和数据写入。
+- SeaTunnel Cluster：负责 SeaTunnel 执行节点的集群管理与任务运行。
+它们之间可以协同，但不是同一个集群。
+一、SeaTunnel Cluster 的整体架构
+SeaTunnel 主要有三种执行模式：
+模式	说明	适用场景
+Local Mode	每次任务独立启动执行进程	开发、测试
+Hybrid Cluster	Master 和 Worker 混合部署在同一进程	小规模集群
+Separated Cluster	Master 和 Worker 分离部署	企业生产环境
+
 
 ## 1. 部署目标
 
