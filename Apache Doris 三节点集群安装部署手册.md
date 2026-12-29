@@ -2216,3 +2216,652 @@ replication_num = 3
 **部署目标：**
 
 在 Rocky Linux 9.9 三节点 VMware 环境下，建立具备 FE 元数据高可用、BE 三副本数据冗余、节点故障恢复能力的 Apache Doris 企业级数据仓库集群，并与现有 SeaTunnel、DolphinScheduler、FineReport BI 平台集成。
+
+
+
+
+
+# Apache Doris 4.1.5 三节点 BE 集群部署手册
+
+## 1. 部署目标
+
+在现有三节点 FE 集群基础上，增加三台 BE，形成完整 Doris 集群。
+
+### 1.1 当前 FE 集群
+
+| 节点 | IP | 角色 | 状态 |
+|---|---|---|---|
+| FE1 | 10.2.1.137 | FOLLOWER | Alive |
+| FE2 | 10.2.1.138 | FOLLOWER / Master | Alive |
+| FE3 | 10.2.1.139 | FOLLOWER | Alive |
+
+FE 端口：
+
+| 端口 | 用途 |
+|---|---|
+| 8030 | HTTP |
+| 9010 | EditLog |
+| 9020 | RPC |
+| 9030 | MySQL |
+| 8070 | Arrow Flight SQL |
+
+### 1.2 BE 集群规划
+
+以下按三台服务器同时部署 FE + BE 规划。
+
+| 节点 | IP | BE 角色 |
+|---|---|---|
+| BE1 | 10.2.1.137 | Backend |
+| BE2 | 10.2.1.138 | Backend |
+| BE3 | 10.2.1.139 | Backend |
+
+> 如果 FE、BE 分开部署，替换成实际 BE 服务器 IP。
+
+### 1.3 目录规范
+
+统一使用以下目录：
+
+```text
+/opt/doris/
+├── fe/
+└── be/
+    ├── bin/
+    ├── conf/
+    ├── lib/
+    └── log/
+
+/data/doris/
+├── fe/
+│   └── doris-meta/
+└── be/
+    └── storage/
+```
+
+BE 数据目录：
+
+```text
+/data/doris/be/storage
+```
+
+BE 日志目录：
+
+```text
+/opt/doris/be/log
+```
+
+---
+
+## 2. BE 端口规划
+
+Doris BE 默认使用以下端口：
+
+| 端口 | 参数 | 用途 |
+|---|---|---|
+| 8040 | be_port | BE HTTP 服务 |
+| 9050 | heartbeat_service_port | FE 与 BE 心跳通信 |
+| 9060 | be_service_port | BE 服务通信 |
+| 8060 | brpc_port | BE 内部 RPC 通信 |
+| 9070 | arrow_flight_sql_port | BE Arrow Flight SQL（如启用） |
+
+注意：
+
+- 三台 BE 之间需要互通。
+- FE 需要访问三台 BE 的心跳端口。
+- FE 需要访问 BE 的 RPC 服务端口。
+- 客户端一般不需要直接访问 BE 的内部端口。
+- 如果启用了 Arrow Flight SQL，再开放对应端口。
+
+---
+
+## 3. 操作系统准备
+
+以下操作在三台 BE 服务器分别执行。
+
+### 3.1 检查系统
+
+```bash
+cat /etc/os-release
+uname -r
+hostnamectl
+```
+
+### 3.2 检查磁盘
+
+```bash
+df -hT
+lsblk
+```
+
+确认数据盘已挂载，并且 `/data` 有足够空间。
+
+### 3.3 检查 Java
+
+```bash
+java -version
+echo $JAVA_HOME
+```
+
+当前规划使用 JDK 17：
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+```
+
+如果系统已经正确配置环境变量，保持原配置即可。
+
+### 3.4 创建目录
+
+```bash
+mkdir -p /opt/doris/be
+mkdir -p /data/doris/be/storage
+mkdir -p /opt/doris/be/log
+```
+
+### 3.5 创建运行用户
+
+如果已有 doris 用户，不需要重复创建。
+
+```bash
+id doris || useradd -r -m -s /sbin/nologin doris
+```
+
+设置目录权限：
+
+```bash
+chown -R doris:doris /opt/doris
+chown -R doris:doris /data/doris
+```
+
+---
+
+## 4. 部署 BE 程序
+
+### 4.1 获取 Doris 安装包
+
+三台服务器必须使用与 FE 完全一致的 Doris 版本：
+
+```text
+apache-doris-4.1.5-bin-x64.tar.gz
+```
+
+具体文件名以实际下载的官方安装包为准。
+
+### 4.2 解压安装包
+
+先进入安装包所在目录：
+
+```bash
+cd /opt
+```
+
+解压：
+
+```bash
+tar -zxvf apache-doris-4.1.5-bin-x64.tar.gz
+```
+
+将解压后的 BE 目录部署至：
+
+```text
+/opt/doris/be
+```
+
+如果安装包解压后包含 `be` 子目录，可以使用：
+
+```bash
+cp -a apache-doris-4.1.5-bin-x64/be/. /opt/doris/be/
+```
+
+检查：
+
+```bash
+ls -l /opt/doris/be
+ls -l /opt/doris/be/bin
+ls -l /opt/doris/be/conf
+```
+
+> 注意：以上解压目录名称需要按实际安装包结构调整。不要覆盖现有 FE 目录。
+
+设置权限：
+
+```bash
+chown -R doris:doris /opt/doris/be
+chown -R doris:doris /data/doris/be
+```
+
+---
+
+## 5. 配置 BE
+
+三台服务器分别修改：
+
+```bash
+vi /opt/doris/be/conf/be.conf
+```
+
+配置参考：
+
+```properties
+# BE 监听地址
+priority_networks = 10.2.1.0/24
+
+# BE HTTP 端口
+be_port = 9060
+
+# 心跳服务端口
+heartbeat_service_port = 9050
+
+# BE 服务端口
+be_service_port = 9060
+
+# BRPC 端口
+brpc_port = 8060
+
+# BE 数据目录
+storage_root_path = /data/doris/be/storage
+```
+
+**重要：** Doris 标准配置中，`be_port` 是 HTTP 服务端口，通常为 `8040`，`be_service_port` 是 BE 服务端口，通常为 `9060`。因此，上面配置应采用以下正确值：
+
+```properties
+priority_networks = 10.2.1.0/24
+
+be_port = 8040
+heartbeat_service_port = 9050
+be_service_port = 9060
+brpc_port = 8060
+
+storage_root_path = /data/doris/be/storage
+```
+
+以后一段正确配置为准。
+
+### 5.1 检查配置
+
+```bash
+grep -vE '^[[:space:]]*(#|$)' /opt/doris/be/conf/be.conf
+```
+
+### 5.2 检查目录权限
+
+```bash
+ls -ld /data/doris/be/storage
+ls -ld /opt/doris/be/log
+```
+
+确保 doris 用户具有读写权限。
+
+---
+
+## 6. 配置防火墙
+
+三台服务器需要开放 BE 服务端口。
+
+如果使用 firewalld，可执行：
+
+```bash
+firewall-cmd --permanent --add-port=8040/tcp
+firewall-cmd --permanent --add-port=9050/tcp
+firewall-cmd --permanent --add-port=9060/tcp
+firewall-cmd --permanent --add-port=8060/tcp
+firewall-cmd --reload
+```
+
+如果启用 Arrow Flight SQL，再根据实际配置开放对应端口。
+
+检查：
+
+```bash
+firewall-cmd --list-ports
+```
+
+如果使用企业网络 ACL 或其他防火墙，也需要同步放通。
+
+---
+
+## 7. 启动三台 BE
+
+分别在三台服务器执行。
+
+### 7.1 启动 BE
+
+```bash
+su -s /bin/bash doris -c "/opt/doris/be/bin/start_be.sh --daemon"
+```
+
+### 7.2 检查进程
+
+```bash
+ps -ef | grep -E 'doris_be' | grep -v grep
+```
+
+### 7.3 检查端口
+
+```bash
+ss -lntp | grep -E '8040|9050|9060|8060'
+```
+
+### 7.4 检查日志
+
+```bash
+tail -100 /opt/doris/be/log/be.log
+```
+
+持续观察：
+
+```bash
+tail -f /opt/doris/be/log/be.log
+```
+
+确认没有启动异常后，再到 FE 注册 BE。
+
+---
+
+## 8. 将三台 BE 注册到 FE 集群
+
+使用 MySQL 客户端连接当前 FE Master：
+
+```bash
+mysql -h 10.2.1.138 -P 9030 -uroot -p
+```
+
+### 8.1 注册 BE1
+
+```sql
+ALTER SYSTEM ADD BACKEND "10.2.1.137:9050";
+```
+
+### 8.2 注册 BE2
+
+```sql
+ALTER SYSTEM ADD BACKEND "10.2.1.138:9050";
+```
+
+### 8.3 注册 BE3
+
+```sql
+ALTER SYSTEM ADD BACKEND "10.2.1.139:9050";
+```
+
+注意：
+
+- `ADD BACKEND` 使用的是 BE 心跳端口 `9050`。
+- 不是 HTTP 端口 `8040`。
+- 也不是 BE 服务端口 `9060`。
+- BE 进程启动后再注册，便于直接检查节点状态。
+
+---
+
+## 9. 验证 BE 集群
+
+### 9.1 查看 BE 状态
+
+```sql
+SHOW BACKENDS;
+```
+
+重点检查：
+
+| 字段 | 预期 |
+|---|---|
+| Host | 三台 BE IP |
+| HeartbeatPort | 9050 |
+| Alive | true |
+| SystemDecommissioned | false |
+| ErrMsg | 空 |
+| Version | doris-4.1.5 |
+
+### 9.2 查看集群节点
+
+```sql
+SHOW FRONTENDS;
+SHOW BACKENDS;
+```
+
+预期：
+
+- FE：3 台，Alive=true。
+- BE：3 台，Alive=true。
+
+### 9.3 查看 BE 磁盘信息
+
+```sql
+SHOW BACKENDS;
+```
+
+关注：
+
+- `DataUsedCapacity`
+- `AvailCapacity`
+- `TotalCapacity`
+- `UsedPct`
+
+确认 BE 数据目录空间正常。
+
+---
+
+## 10. 创建测试数据库及测试表
+
+### 10.1 创建测试数据库
+
+```sql
+CREATE DATABASE doris_test;
+```
+
+### 10.2 创建测试表
+
+```sql
+USE doris_test;
+
+CREATE TABLE test_be_cluster
+(
+    id BIGINT NOT NULL,
+    name VARCHAR(100),
+    create_time DATETIME
+)
+DUPLICATE KEY(id)
+DISTRIBUTED BY HASH(id) BUCKETS 3
+PROPERTIES
+(
+    "replication_num" = "3"
+);
+```
+
+### 10.3 插入测试数据
+
+```sql
+INSERT INTO test_be_cluster VALUES
+(1, 'BE_NODE_1', NOW()),
+(2, 'BE_NODE_2', NOW()),
+(3, 'BE_NODE_3', NOW()),
+(4, 'DORIS_CLUSTER_TEST', NOW());
+```
+
+### 10.4 查询数据
+
+```sql
+SELECT * FROM test_be_cluster;
+```
+
+检查副本状态：
+
+```sql
+SHOW TABLETS FROM doris_test.test_be_cluster;
+```
+
+也可以进一步检查副本分布及健康状态。
+
+> 三副本表要求有至少三个可用 BE。实际副本分布还需结合 Tablet 调度结果确认，不能仅凭创建成功就认定三个节点均承担了副本。
+
+---
+
+## 11. BE 服务管理
+
+### 11.1 启动
+
+```bash
+su -s /bin/bash doris -c "/opt/doris/be/bin/start_be.sh --daemon"
+```
+
+### 11.2 停止
+
+```bash
+su -s /bin/bash doris -c "/opt/doris/be/bin/stop_be.sh"
+```
+
+### 11.3 查看进程
+
+```bash
+ps -ef | grep doris_be | grep -v grep
+```
+
+### 11.4 查看日志
+
+```bash
+tail -100 /opt/doris/be/log/be.log
+```
+
+---
+
+## 12. 故障排查
+
+### 12.1 BE 无法注册
+
+检查 FE 到 BE 的网络：
+
+```bash
+nc -zv 10.2.1.137 9050
+nc -zv 10.2.1.138 9050
+nc -zv 10.2.1.139 9050
+```
+
+检查 BE 是否监听：
+
+```bash
+ss -lntp | grep 9050
+```
+
+### 12.2 BE Alive=false
+
+检查：
+
+1. BE 进程是否正常运行。
+2. FE 是否能访问 BE 的 9050 端口。
+3. `priority_networks` 是否配置正确。
+4. 是否存在 IP 地址或网卡选择错误。
+5. BE 日志是否存在异常。
+
+### 12.3 BE 启动失败
+
+查看：
+
+```bash
+tail -200 /opt/doris/be/log/be.log
+```
+
+检查数据目录：
+
+```bash
+df -hT /data
+ls -ld /data/doris/be/storage
+```
+
+检查内存：
+
+```bash
+free -h
+```
+
+检查系统资源：
+
+```bash
+ulimit -n
+```
+
+### 12.4 查询副本异常
+
+检查：
+
+```sql
+SHOW BACKENDS;
+SHOW TABLETS FROM doris_test.test_be_cluster;
+```
+
+重点检查 BE 在线状态、磁盘空间和 Tablet 副本状态。
+
+---
+
+## 13. 集群验收清单
+
+| 序号 | 验收项目 | 预期结果 |
+|---|---|---|
+| 1 | FE1 | Alive=true |
+| 2 | FE2 | Alive=true |
+| 3 | FE3 | Alive=true |
+| 4 | BE1 | Alive=true |
+| 5 | BE2 | Alive=true |
+| 6 | BE3 | Alive=true |
+| 7 | FE 版本 | 4.1.5 |
+| 8 | BE 版本 | 4.1.5 |
+| 9 | BE 磁盘 | 空间正常 |
+| 10 | 测试建库 | 成功 |
+| 11 | 测试建表 | 成功 |
+| 12 | 测试写入 | 成功 |
+| 13 | 测试查询 | 成功 |
+| 14 | 三副本 | 副本健康 |
+
+---
+
+## 14. 最终集群架构
+
+```text
+                 Doris FE Cluster
+              ┌────────────────────┐
+              │ FE1  10.2.1.137    │
+              │ FE2  10.2.1.138    │
+              │ FE3  10.2.1.139    │
+              └─────────┬──────────┘
+                        │
+             ┌──────────┼──────────┐
+             │          │          │
+             ▼          ▼          ▼
+          BE1         BE2         BE3
+       10.2.1.137  10.2.1.138  10.2.1.139
+             │          │          │
+             └──────────┼──────────┘
+                        │
+                 Doris Storage
+              3 BE / 3 副本规划
+```
+
+### 最终部署目录
+
+```text
+/opt/doris/
+├── fe/
+│   ├── bin/
+│   ├── conf/
+│   ├── lib/
+│   └── log/
+└── be/
+    ├── bin/
+    ├── conf/
+    ├── lib/
+    └── log/
+
+/data/doris/
+├── fe/
+│   └── doris-meta/
+└── be/
+    └── storage/
+```
+
+**部署完成标准：**
+
+- 3 FE 全部 Alive。
+- 3 BE 全部 Alive。
+- FE、BE 版本一致。
+- 数据库及测试表创建成功。
+- 数据写入及查询成功。
+- 三副本健康。
+
