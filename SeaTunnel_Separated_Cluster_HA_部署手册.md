@@ -14,574 +14,631 @@ Hybrid Cluster	Master 和 Worker 混合部署在同一进程	小规模集群
 Separated Cluster	Master 和 Worker 分离部署	企业生产环境
 
 
-## 1. 部署目标
+# SeaTunnel Separated Cluster 双 Master HA 部署手册
 
-在 Rocky Linux 9.9 环境中，使用两台 ETL 服务器部署 SeaTunnel Separated Cluster，实现 Master 与 Worker 角色分离、双 Master 高可用。
+## 1. 项目部署目标
 
-本方案遵循以下原则：
+在 Rocky Linux 9.9 环境中部署 Apache SeaTunnel Separated Cluster，实现双 Master 高可用和双 Worker 数据处理能力。
 
-1. Doris 独立部署，不与 SeaTunnel Worker 混合部署。
-2. Master 和 Worker 采用独立进程、独立配置、独立 systemd 服务。
-3. 两台 ETL 服务器均部署 Master 和 Worker。
-4. Checkpoint 使用两台 ETL 服务器都能访问的持久化存储。
-5. DolphinScheduler 负责任务调度，SeaTunnel 负责数据同步执行。
-6. 尽量降低单台服务器故障对 ETL 服务的影响。
+本次采用以下架构：
 
-## 2. 服务器规划
+- 10.2.1.137：主 Master（初始优先节点）
+- 10.2.1.138：备用 Master + Worker01
+- 10.2.1.139：Worker02
 
-### 2.1 服务器角色
+Doris 部署在 10.2.1.137，因此该节点同时运行 Doris 和 SeaTunnel Master，需要做好资源隔离和性能监控。
 
-| IP | 服务器角色 | SeaTunnel 部署 | 其他服务 |
+本方案目标：
+
+1. 两个 Master 组成高可用集群。
+2. 主 Master 故障后，备用 Master 接管集群控制。
+3. 两个 Worker 同时承担 ETL 数据处理任务。
+4. Worker 故障后，剩余 Worker 可以继续工作。
+5. 使用共享持久化存储保存 Checkpoint。
+6. DolphinScheduler 负责任务调度，SeaTunnel 负责数据同步执行。
+
+注意：Master 故障切换与 Worker 任务恢复是两个不同机制。不能仅凭两个 Master 正常运行，就认为正在执行的任务一定可以无损切换。
+
+---
+
+# 2. 服务器规划
+
+## 2.1 服务器角色
+
+| IP 地址 | 主机名 | SeaTunnel 角色 | 其他服务 |
 |---|---|---|---|
-| 10.2.1.137 | Doris 节点 | 不部署 | Doris FE / BE |
-| 10.2.1.138 | ETL 节点 01 | Master01 + Worker01 | DolphinScheduler（如按现有规划部署） |
-| 10.2.1.139 | ETL 节点 02 | Master02 + Worker02 | SeaTunnel Worker |
+| 10.2.1.137 | dw-doris01 | Master01（初始优先） | Doris FE / BE |
+| 10.2.1.138 | dw-etl01 | Master02（备用）+ Worker01 | DolphinScheduler（按现有规划） |
+| 10.2.1.139 | dw-etl02 | Worker02 | 无 |
 
-所有服务器配置：
+服务器基础配置：
 
-- 操作系统：Rocky Linux 9.9
-- 内存：32GB
-- Java：JDK 17
-- 时区：Asia/Shanghai
-
-主机名建议：
-
-| IP | 示例主机名 |
+| 项目 | 配置 |
 |---|---|
-| 10.2.1.137 | dw-doris01 |
-| 10.2.1.138 | dw-etl01 |
-| 10.2.1.139 | dw-etl02 |
+| 操作系统 | Rocky Linux 9.9 |
+| 内存 | 每台 32GB |
+| Java | JDK 17 |
+| 时区 | Asia/Shanghai |
+| 安装目录 | /opt/seatunnel |
 
-如果服务器已经设置了主机名，不需要为了本手册重新修改，只需要保证主机名解析一致。
+## 2.2 集群角色分布
 
-### 2.2 SeaTunnel 集群角色
+| 节点 | Master | Worker | 角色说明 |
+|---|---|---|---|
+| 137 | Master01 | 不部署 | 主 Master，兼任 Doris 节点 |
+| 138 | Master02 | Worker01 | 备用 Master，同时执行 ETL |
+| 139 | 不部署 | Worker02 | ETL 执行节点 |
 
-| 服务器 | Master | Worker |
-|---|---|---|
-| 10.2.1.138 | Master01 | Worker01 |
-| 10.2.1.139 | Master02 | Worker02 |
-
-这是 Separated Cluster 模式。
-
-Master 负责集群控制、任务管理和调度协调；Worker 负责实际的数据读取、转换和写入。
-
-Master 与 Worker 虽然部署在同一台物理服务器，但仍然是独立角色，分别启动、停止和管理。
-
-### 2.3 架构图
+## 2.3 架构图
 
 ```text
-                 DolphinScheduler
-                    任务调度
-                        |
-                        |
-                SeaTunnel Client
-                        |
-              Master 集群访问入口
-                        |
-             +----------+----------+
-             |                     |
-             v                     v
-       10.2.1.138             10.2.1.139
-       ETL Node 01            ETL Node 02
-       +-------------+       +-------------+
-       | Master01    |       | Master02    |
-       | Worker01    |       | Worker02    |
-       +-------------+       +-------------+
-             |                     |
-             +----------+----------+
-                        |
-                 数据同步任务
-                        |
-             +----------+----------+
-             |                     |
-             v                     v
-          数据源                 Doris
-                               10.2.1.137
-```
+                   DolphinScheduler
+                       任务调度
+                           |
+                           v
+                    SeaTunnel Client
+                           |
+                    Master 集群入口
+                           |
+              +------------+------------+
+              |                         |
+              v                         v
+       10.2.1.137                10.2.1.138
+       dw-doris01                dw-etl01
+       Rocky Linux 9.9           Rocky Linux 9.9
+       32GB                      32GB
+       +----------------+        +----------------+
+       | Master01       |        | Master02       |
+       | 初始优先节点   |        | 备用 Master    |
+       |                |        |                |
+       | Doris FE/BE    |        | Worker01       |
+       +----------------+        +----------------+
+                                          |
+                                          |
+                                  10.2.1.139
+                                  dw-etl02
+                                  Rocky Linux 9.9
+                                  32GB
+                                  +----------------+
+                                  | Worker02       |
+                                  +----------------+
 
-注意：实际任务提交入口、Master 发现和客户端连接方式，需要以所选 SeaTunnel 版本的启动脚本和配置为准。
-
-## 3. 部署目录规划
-
-统一使用 `/opt/seatunnel` 作为安装目录。
-
-建议目录结构：
-
-```text
-/opt/seatunnel/
-├── bin/
-├── config/
-├── connectors/
-├── lib/
-├── logs/
-├── master/
-│   ├── config/
-│   └── logs/
-├── worker/
-│   ├── config/
-│   └── logs/
-└── conf/
+                           |
+                           v
+                     Checkpoint
+                      共享存储
 ```
 
 说明：
 
-- `bin`：SeaTunnel 启动和管理脚本。
-- `config`：基础配置。
-- `connectors`：连接器相关文件，具体以发行包结构为准。
-- `lib`：运行依赖。
-- `master`：Master 独立配置及日志。
-- `worker`：Worker 独立配置及日志。
-- `logs`：公共日志目录。
+- 137 和 138 共同组成 Master 集群。
+- 138 和 139 共同组成 Worker 集群。
+- 138 同时运行 Master 和 Worker，但两个角色是独立进程。
+- 137 不运行 Worker，避免 Doris 与 ETL Worker 争用资源。
+- Master 的 Active/Standby 状态由集群选举机制决定。
 
-实际发行包目录可能不同，不要为了套用上述目录结构而移动或删除发行包自带文件。
+---
 
-## 4. 部署前检查
+# 3. 部署前置参数
 
-以下操作在 138、139 两台服务器分别执行。
+部署前先填写以下参数，确认后再开始安装。
 
-### 4.1 检查操作系统
+## 3.1 服务器参数
 
-```bash
-cat /etc/rocky-release
-uname -r
-hostnamectl
-```
+| 参数 | 137 | 138 | 139 |
+|---|---|---|---|
+| IP | 10.2.1.137 | 10.2.1.138 | 10.2.1.139 |
+| 主机名 | dw-doris01 | dw-etl01 | dw-etl02 |
+| 操作系统 | Rocky 9.9 | Rocky 9.9 | Rocky 9.9 |
+| 内存 | 32GB | 32GB | 32GB |
+| CPU 核数 | 待填写 | 待填写 | 待填写 |
+| 数据盘 | 待填写 | 待填写 | 待填写 |
+| 时区 | Asia/Shanghai | Asia/Shanghai | Asia/Shanghai |
+| NTP | 企业 NTP | 企业 NTP | 企业 NTP |
 
-确认操作系统为 Rocky Linux 9.9。
+## 3.2 SeaTunnel 软件参数
 
-### 4.2 检查 Java
+| 参数 | 规划 |
+|---|---|
+| SeaTunnel 版本 | 自行确认 |
+| 部署模式 | Separated Cluster |
+| Master 数量 | 2 |
+| Worker 数量 | 2 |
+| Java | JDK 17 |
+| 安装目录 | /opt/seatunnel |
+| Master 配置 | hazelcast-master.yaml |
+| Worker 配置 | hazelcast-worker.yaml |
+| 公共配置 | seatunnel.yaml |
+| 客户端配置 | hazelcast-client.yaml |
+| Master JVM 配置 | jvm_master_options |
+| Worker JVM 配置 | jvm_worker_options |
+
+注意：不同 SeaTunnel 版本的配置文件字段、启动参数、Hazelcast 配置结构可能存在差异。配置应以所选版本自带模板为准。
+
+## 3.3 集群参数
+
+| 参数 | 填写值 |
+|---|---|
+| Cluster Name | seatunnel |
+| Master01 | 10.2.1.137 |
+| Master02 | 10.2.1.138 |
+| Worker01 | 10.2.1.138 |
+| Worker02 | 10.2.1.139 |
+| Master 发现方式 | 按版本确认 |
+| Worker 发现方式 | 按版本确认 |
+| 集群绑定网卡 | 业务网卡 |
+| 是否使用固定 IP | 是 |
+| Checkpoint 存储 | 共享持久化存储 |
+
+## 3.4 端口参数
+
+以下为规划项，实际端口以当前版本配置为准。
+
+| 组件 | 端口参考 | 用途 |
+|---|---:|---|
+| Master 集群通信 | 5801 | Master 通信 |
+| Worker 集群通信 | 5802 | Worker 通信 |
+| REST API | 按版本确认 | 集群管理 |
+| Client 提交入口 | 按版本确认 | 任务提交 |
+| Doris FE HTTP | 8030 | Doris API |
+| Doris FE Query | 9030 | MySQL 协议 |
+| Doris BE HTTP | 8040 | BE HTTP |
+| Doris BE Stream Load | 9060 | 数据写入 |
+
+---
+
+# 4. SeaTunnel 安装
+
+## 4.1 安装节点
+
+三台服务器的 SeaTunnel 安装情况：
+
+| 节点 | 是否安装 SeaTunnel | 安装角色 |
+|---|---|---|
+| 137 | 是 | Master |
+| 138 | 是 | Master + Worker |
+| 139 | 是 | Worker |
+
+三台服务器使用相同版本、相同安装包。
+
+Master 和 Worker 不需要分别安装两套软件包，而是通过不同的配置文件和启动角色运行。
+
+## 4.2 检查 Java
+
+三台服务器分别执行：
 
 ```bash
 java -version
 echo $JAVA_HOME
 ```
 
-确认使用 JDK 17。
+确认 JDK 17。
 
-建议统一 Java 环境变量：
-
-```bash
-cat >> /etc/profile.d/java.sh <<'EOF'
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
-export PATH=$JAVA_HOME/bin:$PATH
-EOF
-
-source /etc/profile.d/java.sh
-```
-
-如果实际 JDK 安装目录不同，使用当前服务器的实际路径，不要直接覆盖错误的 JAVA_HOME。
-
-### 4.3 检查时间同步
+检查 Java 安装路径：
 
 ```bash
-timedatectl
-chronyc sources -v
+readlink -f $(which java)
 ```
 
-确认：
+根据实际安装目录设置 JAVA_HOME。
 
-- 时区为 Asia/Shanghai。
-- 两台服务器时间同步正常。
-- 使用企业内部 NTP 时间源。
+## 4.3 创建安装目录
 
-设置时区：
+三台服务器分别执行：
 
 ```bash
-timedatectl set-timezone Asia/Shanghai
+mkdir -p /opt/seatunnel
+mkdir -p /opt/seatunnel/logs
 ```
 
-### 4.4 配置主机名解析
+将 SeaTunnel 安装包上传至服务器。
 
-检查：
-
-```bash
-cat /etc/hosts
-```
-
-如企业 DNS 尚未配置对应解析，可以在两台 ETL 服务器的 `/etc/hosts` 中增加：
-
-```text
-10.2.1.138 dw-etl01
-10.2.1.139 dw-etl02
-10.2.1.137 dw-doris01
-```
-
-要求：
-
-- 两台 ETL 服务器解析结果一致。
-- 不要将同一个 IP 配置成不同的主机名。
-- 如果实际主机名不同，使用实际主机名替换示例名称。
-
-### 4.5 检查网络连通性
-
-在 138 上：
-
-```bash
-ping -c 4 10.2.1.139
-```
-
-在 139 上：
-
-```bash
-ping -c 4 10.2.1.138
-```
-
-检查 Doris：
-
-```bash
-ping -c 4 10.2.1.137
-```
-
-检查端口连通性时，使用实际配置的端口进行测试。
-
-## 5. 安装 SeaTunnel
-
-### 5.1 上传安装包
-
-分别将 SeaTunnel 安装包上传到：
-
-```text
-10.2.1.138
-10.2.1.139
-```
-
-建议统一放在：
+建议临时存放目录：
 
 ```text
 /opt/packages/
 ```
 
-检查文件：
-
-```bash
-ls -lh /opt/packages/
-```
-
-### 5.2 解压安装包
-
-根据实际下载的发行包文件名执行：
-
-```bash
-mkdir -p /opt/seatunnel
-```
-
-将安装包解压到 `/opt/seatunnel`。
-
-如果解压后出现多层目录，应根据实际目录结构整理，避免形成：
+解压到：
 
 ```text
-/opt/seatunnel/apache-seatunnel-版本号/apache-seatunnel-版本号/
+/opt/seatunnel/
 ```
 
-确认安装目录：
+检查：
 
 ```bash
 ls -lah /opt/seatunnel
+ls -lah /opt/seatunnel/bin
+ls -lah /opt/seatunnel/config
 ```
 
-### 5.3 检查安装包
+## 4.4 检查安装脚本
 
 ```bash
-find /opt/seatunnel -maxdepth 2 -type f | head -50
+find /opt/seatunnel/bin -maxdepth 1 -type f
 ```
 
-检查启动脚本：
-
-```bash
-find /opt/seatunnel -type f \
-  \( -name '*master*.sh' -o -name '*worker*.sh' -o -name '*seatunnel*.sh' \)
-```
-
-不要直接套用其他版本的启动参数。不同发行版本的 Separated Cluster 启动入口、参数格式及配置项可能不同。
-
-部署前应先核对当前安装包自带的配置模板、启动脚本和对应版本官方文档。
-
-## 6. Separated Cluster 配置设计
-
-### 6.1 配置原则
-
-两台 ETL 服务器分别配置：
-
-- Master01
-- Worker01
-- Master02
-- Worker02
-
-Master 与 Worker 使用不同的配置文件。
-
-建议逻辑配置位置：
+确认当前版本是否提供：
 
 ```text
-/opt/seatunnel/master/config/
-/opt/seatunnel/worker/config/
+seatunnel-cluster.sh
 ```
 
-如果所选版本要求使用固定配置文件路径，应遵循该版本要求，不要自行更改启动脚本无法识别的目录。
+查看帮助：
 
-### 6.2 Master 集群配置
+```bash
+cd /opt/seatunnel
 
-两台服务器的 Master 配置必须保持集群参数一致。
+./bin/seatunnel-cluster.sh --help
+```
 
-核心配置原则：
+具体启动参数以当前安装版本为准。
 
-| 配置项 | 要求 |
+---
+
+# 5. Master 配置
+
+Master 负责集群控制、任务协调和状态管理。
+
+本次部署两个 Master：
+
+| 节点 | 角色 |
 |---|---|
-| 集群名称 | 两台 Master 必须一致 |
-| 成员发现 | 能发现两台服务器上的 Master 和 Worker |
-| Master 地址 | 包含 138、139 |
-| 网络绑定 | 使用正确的业务网卡地址 |
-| 端口 | 两台服务器保持一致的端口规划 |
-| 集群通信 | 138、139 双向可达 |
+| 137 | Master01 |
+| 138 | Master02 |
 
-成员地址示例：
+## 5.1 Master 配置文件
+
+文件路径：
 
 ```text
+/opt/seatunnel/config/hazelcast-master.yaml
+```
+
+137 和 138 都需要该文件。
+
+两台服务器的集群配置原则上保持一致：
+
+- Cluster Name 一致。
+- 成员发现配置一致。
+- Master 成员地址一致。
+- 网络端口一致。
+- 心跳和故障检测配置一致。
+
+示例成员地址：
+
+```text
+10.2.1.137
 10.2.1.138
 10.2.1.139
 ```
 
-注意：
+实际成员地址和端口应按当前版本的 Hazelcast 配置格式填写。
 
-上述内容只是集群成员规划，不是可以直接复制的完整 YAML 配置。具体的 `cluster-name`、成员发现、网络配置字段，需要使用当前发行版本的配置模板填写。
+## 5.2 Master 配置职责
 
-不要将其他版本的 Hazelcast 配置直接复制过来。
-
-### 6.3 Worker 配置
-
-Worker01：
-
-```text
-节点：10.2.1.138
-角色：Worker
-```
-
-Worker02：
-
-```text
-节点：10.2.1.139
-角色：Worker
-```
-
-两台 Worker 应当：
-
-1. 加入同一个 SeaTunnel 集群。
-2. 使用一致的集群名称。
-3. 使用一致的网络发现配置。
-4. 使用不同的本机绑定地址。
-5. 使用各自独立的工作目录和日志目录。
-6. 根据内存情况配置 JVM。
-
-### 6.4 Master 与 Worker 端口
-
-端口必须以当前版本的实际配置为准。
-
-常见规划参考：
-
-| 组件 | 常见端口 | 用途 |
-|---|---:|---|
-| Master 集群通信 | 5801 | 集群成员通信参考 |
-| Worker 集群通信 | 5802 | Worker 集群通信参考 |
-| SeaTunnel REST API | 按版本配置 | 管理和客户端访问 |
-| DolphinScheduler | 按现有部署配置 | 调度服务 |
-| Doris FE HTTP | 8030 | Doris Web/API |
-| Doris FE Query | 9030 | Doris MySQL 协议 |
+| 配置项目 | 作用 |
+|---|---|
+| cluster-name | 集群名称 |
+| member-list | 集群成员发现 |
+| port | Master 通信端口 |
+| network | 网络绑定及发现方式 |
+| heartbeat | 节点心跳 |
+| failure detector | 节点故障检测 |
+| REST API | 管理接口 |
 
 注意：
 
-5801、5802 是常见 Hazelcast 端口参考，并不代表所有 SeaTunnel 版本均使用相同端口。
+Master01 和 Master02 是同一个集群的成员，并不是分别配置两个互不相关的集群。
 
-部署前需要检查实际监听端口：
+不要将两台 Master 配置成不同的 Cluster Name。
 
-```bash
-ss -lntp
+## 5.3 Master 主备说明
+
+本次规划：
+
+```text
+137：初始优先 Master
+138：备用 Master
 ```
 
-## 7. JVM 内存规划
+但必须区分：
 
-两台服务器均为 32GB 内存。
+- 137 是部署规划中的优先节点。
+- Active Master 是运行期间实际承担控制角色的节点。
+- 138 是另一个参与选举的 Master。
+- 137 故障后，138 应能按当前版本的 HA 机制接管。
 
-考虑到 138 还可能运行 DolphinScheduler，建议初始采用以下分配：
+如果当前版本没有提供 Master 优先级或固定 Leader 配置，则无法保证 137 每次重启后一定重新成为 Active Master。
 
-| 节点 | 进程 | 初始 Heap 建议 |
+---
+
+# 6. Worker 配置
+
+Worker 负责执行实际的数据读取、转换、写入任务。
+
+本次部署两个 Worker：
+
+| 节点 | Worker |
+|---|---|
+| 138 | Worker01 |
+| 139 | Worker02 |
+
+## 6.1 Worker 配置文件
+
+文件路径：
+
+```text
+/opt/seatunnel/config/hazelcast-worker.yaml
+```
+
+138 和 139 都需要该文件。
+
+配置原则：
+
+- Cluster Name 与 Master 一致。
+- Worker 成员发现配置一致。
+- 使用各自正确的网络绑定地址。
+- Worker 通信端口按版本配置。
+- 不配置成独立集群。
+- 不使用 Master 的启动配置替代 Worker 配置。
+
+## 6.2 Worker 与 Master 配置区别
+
+| 配置项目 | Master | Worker |
+|---|---|---|
+| 配置文件 | hazelcast-master.yaml | hazelcast-worker.yaml |
+| 集群名称 | 一致 | 一致 |
+| 角色端口 | Master 端口 | Worker 端口 |
+| 参与 Master 选举 | 是 | 否 |
+| 管理集群状态 | 是 | 否 |
+| 执行 ETL | 否 | 是 |
+| 运行 JVM | 独立 | 独立 |
+
+138 同时运行 Master02 和 Worker01，因此必须分别启动两个进程。
+
+---
+
+# 7. 公共配置 seatunnel.yaml
+
+SeaTunnel 公共配置文件：
+
+```text
+/opt/seatunnel/config/seatunnel.yaml
+```
+
+所有部署 SeaTunnel 的服务器都需要该文件。
+
+公共配置原则：
+
+1. 集群相关公共参数保持一致。
+2. Worker 执行参数按版本支持的方式设置。
+3. Checkpoint 参数按任务恢复要求设置。
+4. Master 状态备份参数按 HA 需要设置。
+5. 不要混淆 IMap 备份与 Checkpoint 持久化。
+
+如果当前版本支持 `backup-count`，应根据 Master 数量和状态恢复要求配置。
+
+Checkpoint 的共享存储后端需要另行确认，不能仅凭开启 Checkpoint 就认为状态已经具备跨节点恢复能力。
+
+---
+
+# 8. Client 配置
+
+客户端负责向 SeaTunnel 集群提交任务。
+
+配置文件：
+
+```text
+/opt/seatunnel/config/hazelcast-client.yaml
+```
+
+客户端需要连接 Master 集群，而不是直接绑定某一个 Worker。
+
+Master 地址规划：
+
+```text
+10.2.1.137
+10.2.1.138
+```
+
+客户端配置必须与服务端的 Cluster Name 一致。
+
+如果 DolphinScheduler 在 138 上运行，应特别确认其提交任务时能够在 137 故障后连接备用 Master。
+
+不能将客户端只配置成单一的 137 地址，然后宣称已经实现客户端入口 HA。
+
+具体多地址发现和连接方式以所选版本为准。
+
+---
+
+# 9. JVM 内存规划
+
+三台服务器内存均为 32GB。
+
+由于 137 同时运行 Doris 和 Master，需要控制 Master 的资源使用。
+
+## 9.1 JVM 初始规划
+
+| 节点 | 服务 | 初始 Heap |
 |---|---|---:|
-| 138 | Master01 | 2GB |
+| 137 | Doris | 按 Doris 原规划 |
+| 137 | Master01 | 2GB |
+| 138 | Master02 | 2GB |
 | 138 | Worker01 | 8GB |
-| 139 | Master02 | 2GB |
 | 139 | Worker02 | 12GB |
 
-以上为初始规划，不是固定上限。
+以上是初始规划，应根据实际内存、Doris 使用情况和 DolphinScheduler 负载调整。
 
-138 需要额外给 DolphinScheduler、操作系统、文件缓存和其他服务预留内存。
+## 9.2 Master JVM
 
-139 可承担更多 ETL 计算任务。
+文件：
 
-### 7.1 JVM 参数参考
+```text
+/opt/seatunnel/config/jvm_master_options
+```
 
-Master：
+初始参考：
 
-```bash
+```text
 -Xms2g
 -Xmx2g
+-XX:+UseG1GC
+-XX:+HeapDumpOnOutOfMemoryError
+-XX:HeapDumpPath=/opt/seatunnel/logs
 ```
 
-Worker01：
+137、138 均使用 Master JVM 配置。
 
-```bash
+## 9.3 Worker JVM
+
+文件：
+
+```text
+/opt/seatunnel/config/jvm_worker_options
+```
+
+138 初始参考：
+
+```text
 -Xms4g
 -Xmx8g
+-XX:+UseG1GC
+-XX:+HeapDumpOnOutOfMemoryError
+-XX:HeapDumpPath=/opt/seatunnel/logs
 ```
 
-Worker02：
+139 初始参考：
 
-```bash
+```text
 -Xms6g
 -Xmx12g
-```
-
-如果当前版本支持独立 JVM 环境变量或启动参数，应分别设置 Master 和 Worker 的 Heap。
-
-### 7.2 内存监控
-
-```bash
-free -h
-```
-
-查看 Java 进程：
-
-```bash
-ps -ef | grep java
-```
-
-查看进程实际内存：
-
-```bash
-ps -eo pid,comm,rss,%mem --sort=-rss | head
+-XX:+UseG1GC
+-XX:+HeapDumpOnOutOfMemoryError
+-XX:HeapDumpPath=/opt/seatunnel/logs
 ```
 
 注意：
 
-Java 进程实际 RSS 不只包含 Heap，还包括 Metaspace、Direct Memory、线程栈和本地内存。
+138 还需要预留 DolphinScheduler 及 Master 的内存。
 
-不能将 32GB 物理内存全部分配给 Java Heap。
+137 还需要预留 Doris 的内存，不能因为 Master 使用 2GB Heap 就忽略其 Direct Memory 和其他本地内存。
 
-## 8. Checkpoint 与状态持久化
+---
 
-### 8.1 为什么需要 Checkpoint
+# 10. Checkpoint 共享存储
 
-Checkpoint 用于保存任务运行状态。
+Checkpoint 用于保存任务执行状态。
 
-当 Worker 异常退出、任务需要恢复时，系统可以根据持久化的 Checkpoint 恢复任务状态。
-
-但需要注意：
-
-开启 Checkpoint 不等于所有连接器都能做到 Exactly Once。
-
-最终恢复能力还取决于：
-
-- Source 是否支持状态恢复。
-- Sink 是否支持事务或幂等写入。
-- Checkpoint 是否成功持久化。
-- 任务是否使用了正确的恢复配置。
-- 目标端是否能够处理重复提交。
-
-### 8.2 Checkpoint 存储规划
-
-Checkpoint 必须使用 138、139 都可以访问的持久化存储。
+本次必须使用 137、138、139 所在集群能够访问的共享持久化存储。
 
 优先考虑企业现有：
 
 - MinIO
 - HDFS
-- 其他支持当前 SeaTunnel 版本的共享存储
+- 当前版本支持的其他分布式存储
 
-不建议：
+不建议将单机本地目录作为唯一 Checkpoint 存储。
 
-```text
-/tmp
-```
+## 10.1 参数规划
 
-不建议将单台服务器的本地目录作为整个集群的唯一 Checkpoint 存储。
-
-原因：
-
-如果 Checkpoint 仅存在 138 本地磁盘，138 整机故障后，139 无法直接访问该状态。
-
-### 8.3 Checkpoint 配置原则
-
-根据当前版本支持的配置方式，配置：
-
-1. Checkpoint 开启。
-2. Checkpoint 周期。
-3. Checkpoint 持久化地址。
-4. Checkpoint 超时时间。
-5. 任务恢复策略。
-6. Checkpoint 清理策略。
-
-示例参数规划：
-
-| 项目 | 建议初始值 |
+| 参数 | 填写值 |
 |---|---|
-| Checkpoint 周期 | 60 秒 |
-| Checkpoint 超时 | 5 分钟 |
-| 存储方式 | 共享持久化存储 |
-| 恢复策略 | 从最近成功 Checkpoint 恢复 |
-| 状态清理 | 按保留策略清理 |
+| 存储类型 | 待确认 |
+| 存储地址 | 待填写 |
+| Bucket / Namespace | 待填写 |
+| 访问账号 | 待填写 |
+| 认证方式 | 待填写 |
+| Checkpoint 周期 | 初始 60 秒 |
+| Checkpoint 超时 | 初始 5 分钟 |
+| 保留策略 | 按业务要求 |
 
-具体配置字段必须以所选版本的配置模板为准。
+## 10.2 验证要求
 
-### 8.4 IMap 持久化与备份
+- 137 能访问共享存储。
+- 138 能访问共享存储。
+- 139 能访问共享存储。
+- Checkpoint 可以写入。
+- Checkpoint 可以读取。
+- Worker 故障后能够按设计恢复任务状态。
 
-如果当前版本使用 Hazelcast IMap 管理集群状态，需要区分：
+注意：Checkpoint 恢复不等于 Doris Sink 自动具备 Exactly Once。必须验证重复写入和幂等处理。
 
-- IMap backup-count：内存副本数量。
-- IMap persistence：状态持久化能力。
-- Checkpoint：任务运行状态保存机制。
+---
 
-这三者不是同一个功能。
+# 11. 启动 Master 和 Worker
 
-例如：
+## 11.1 启动顺序
 
-```text
-backup-count = 1
+| 顺序 | 节点 | 角色 |
+|---|---|---|
+| 1 | 137 | Master01 |
+| 2 | 138 | Master02 |
+| 3 | 138 | Worker01 |
+| 4 | 139 | Worker02 |
+
+## 11.2 启动 Master01
+
+在 137 执行：
+
+```bash
+cd /opt/seatunnel
+
+./bin/seatunnel-cluster.sh -d -r master
 ```
 
-通常表示为数据保留一个备份副本，但不代表所有 Master 同时宕机后，内存中的状态一定不会丢失。
+## 11.3 启动 Master02
 
-如果当前版本支持 IMap persistence，应单独配置并进行故障恢复测试。
+在 138 执行：
 
-## 9. systemd 服务管理
+```bash
+cd /opt/seatunnel
 
-建议将 Master 和 Worker 分别注册为 systemd 服务。
-
-这样可以实现：
-
-- 开机自动启动。
-- 进程异常自动重启。
-- 独立启停。
-- 日志查看。
-- 服务状态管理。
-
-### 9.1 服务规划
-
-138：
-
-```text
-seatunnel-master.service
-seatunnel-worker.service
+./bin/seatunnel-cluster.sh -d -r master
 ```
 
-139：
+## 11.4 启动 Worker01
 
-```text
-seatunnel-master.service
-seatunnel-worker.service
+在 138 执行：
+
+```bash
+cd /opt/seatunnel
+
+./bin/seatunnel-cluster.sh -d -r worker
 ```
 
-服务名称可以在两台服务器保持一致，因为它们分别运行在不同主机。
+## 11.5 启动 Worker02
 
-### 9.2 Master systemd 模板
+在 139 执行：
 
-创建：
+```bash
+cd /opt/seatunnel
+
+./bin/seatunnel-cluster.sh -d -r worker
+```
+
+以上命令是对应发行版本提供该脚本和参数时的示例，正式执行前必须通过当前版本的 `--help` 确认。
+
+如果当前版本使用不同启动入口或参数，应按该版本官方文档替换。
+
+---
+
+# 12. systemd 服务配置
+
+建议 Master 和 Worker 使用独立 systemd 服务。
+
+## 12.1 服务规划
+
+| 节点 | 服务 |
+|---|---|
+| 137 | seatunnel-master.service |
+| 138 | seatunnel-master.service、seatunnel-worker.service |
+| 139 | seatunnel-worker.service |
+
+## 12.2 Master 服务
+
+在 137 和 138 创建：
 
 ```bash
 vi /etc/systemd/system/seatunnel-master.service
@@ -600,8 +657,8 @@ Type=simple
 User=root
 WorkingDirectory=/opt/seatunnel
 
-# 根据当前发行版本的官方启动脚本填写
-ExecStart=/实际版本对应的Master启动命令
+# 根据当前版本确认前台启动命令
+ExecStart=/opt/seatunnel/bin/seatunnel-cluster.sh -r master
 
 Restart=on-failure
 RestartSec=10
@@ -611,9 +668,11 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 ```
 
-### 9.3 Worker systemd 模板
+注意：如果启动脚本默认后台运行，应先确认如何以前台方式运行。不能将后台 Fork 脚本直接作为 `Type=simple` 的启动进程。
 
-创建：
+## 12.3 Worker 服务
+
+在 138 和 139 创建：
 
 ```bash
 vi /etc/systemd/system/seatunnel-worker.service
@@ -632,8 +691,8 @@ Type=simple
 User=root
 WorkingDirectory=/opt/seatunnel
 
-# 根据当前发行版本的官方启动脚本填写
-ExecStart=/实际版本对应的Worker启动命令
+# 根据当前版本确认前台启动命令
+ExecStart=/opt/seatunnel/bin/seatunnel-cluster.sh -r worker
 
 Restart=on-failure
 RestartSec=10
@@ -643,311 +702,181 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 ```
 
-注意：
-
-以上 `ExecStart` 是待填写项，不可直接执行。
-
-必须先核对当前版本自带启动脚本的参数和前台运行方式，再写入 systemd。
-
-不要直接将一个会后台 Fork 的脚本与 `Type=simple` 混用。
-
-### 9.4 加载服务
-
-完成启动命令配置后：
+## 12.4 加载服务
 
 ```bash
 systemctl daemon-reload
 ```
 
+## 12.5 启动服务
+
+137：
+
+```bash
+systemctl enable --now seatunnel-master
+```
+
+138：
+
+```bash
+systemctl enable --now seatunnel-master
+systemctl enable --now seatunnel-worker
+```
+
+139：
+
+```bash
+systemctl enable --now seatunnel-worker
+```
+
 检查：
-
-```bash
-systemctl cat seatunnel-master
-systemctl cat seatunnel-worker
-```
-
-### 9.5 启动服务
-
-先启动两台服务器的 Master，再启动两台服务器的 Worker。
-
-```bash
-systemctl start seatunnel-master
-systemctl start seatunnel-worker
-```
-
-设置开机启动：
-
-```bash
-systemctl enable seatunnel-master
-systemctl enable seatunnel-worker
-```
-
-查看状态：
 
 ```bash
 systemctl status seatunnel-master
 systemctl status seatunnel-worker
 ```
 
-查看日志：
+---
+
+# 13. 防火墙规划
+
+只开放必要的内部通信端口。
+
+| 源地址 | 目标地址 | 用途 |
+|---|---|---|
+| 137 | 138 | Master 集群通信 |
+| 138 | 137 | Master 集群通信 |
+| 138 | 139 | Worker 集群通信 |
+| 139 | 138 | Worker 集群通信 |
+| 138 | 137 | Doris 数据访问 |
+| 139 | 137 | Doris 数据访问 |
+| DolphinScheduler | Master 入口 | 任务提交 |
+
+端口以实际版本配置为准。
+
+检查监听：
 
 ```bash
-journalctl -u seatunnel-master -f
-journalctl -u seatunnel-worker -f
+ss -lntp
 ```
 
-如果当前版本日志输出到文件，也应同时检查对应日志文件。
-
-## 10. 防火墙规划
-
-只开放实际需要的集群通信端口。
-
-建议原则：
-
-1. 138 与 139 之间允许 Master、Worker 集群通信。
-2. DolphinScheduler 只访问必要的 SeaTunnel 提交入口。
-3. ETL 节点访问 Doris 必需端口。
-4. 不向办公网或互联网直接开放 Hazelcast 集群端口。
-5. REST API 应按访问来源限制。
-
-示例：如果最终确认集群通信端口为 5801、5802，可在两台 ETL 服务器配置来源限制。
-
-```bash
-firewall-cmd --permanent \
-  --add-rich-rule='rule family="ipv4" source address="10.2.1.138" port port="5801" protocol="tcp" accept'
-
-firewall-cmd --permanent \
-  --add-rich-rule='rule family="ipv4" source address="10.2.1.139" port port="5801" protocol="tcp" accept'
-```
-
-Worker 端口也按实际配置增加规则。
-
-重新加载：
-
-```bash
-firewall-cmd --reload
-```
-
-查看规则：
+检查防火墙：
 
 ```bash
 firewall-cmd --list-all
 ```
 
-注意：
+不要在未核对真实监听端口前批量开放规则。
 
-以上只是防火墙规则示例。实际部署时应先确认当前版本使用的端口、通信方向及访问来源，避免遗漏必要端口或错误开放端口。
+---
 
-## 11. Doris 数据源连通性
+# 14. Doris 数据访问
 
-SeaTunnel Worker 部署在：
+Doris 部署在 137。
 
-```text
-10.2.1.138
-10.2.1.139
-```
+Worker 在 138、139。
 
-Doris 部署在：
-
-```text
-10.2.1.137
-```
-
-Worker 必须能够访问 Doris 的 FE 和 BE 相关服务端口。
+两个 Worker 都需要访问 Doris FE 和实际承担写入任务的 BE 节点。
 
 常见端口：
 
 | 端口 | 用途 |
 |---:|---|
 | 8030 | FE HTTP |
-| 9030 | FE MySQL Query |
+| 9030 | FE Query |
 | 8040 | BE HTTP |
 | 9060 | BE Stream Load |
 
-实际端口以 Doris 配置为准。
-
-测试 FE Query：
+在 138 和 139 分别测试：
 
 ```bash
 nc -vz 10.2.1.137 9030
-```
-
-测试 FE HTTP：
-
-```bash
 nc -vz 10.2.1.137 8030
-```
-
-测试 BE：
-
-```bash
 nc -vz 10.2.1.137 8040
 nc -vz 10.2.1.137 9060
 ```
 
-如果 Doris 存在多个 BE，必须检查两个 Worker 是否都能访问实际承担写入任务的 BE 节点。
+如果 Doris 有多个 BE，应检查两个 Worker 是否能访问实际参与写入的 BE。
 
-## 12. DolphinScheduler 集成
+---
 
-### 12.1 职责划分
+# 15. DolphinScheduler 集成
 
-| 组件 | 职责 |
-|---|---|
-| DolphinScheduler | 工作流编排、定时调度、依赖管理 |
-| SeaTunnel Client | 提交数据同步任务 |
-| SeaTunnel Master | 集群控制、任务协调 |
-| SeaTunnel Worker | 实际数据读取和写入 |
-| Doris | 数据存储与分析 |
+DolphinScheduler 负责工作流调度，SeaTunnel 负责数据同步。
 
-DolphinScheduler 不负责替代 SeaTunnel 的数据执行引擎。
-
-### 12.2 任务提交设计
-
-DolphinScheduler 中通过 Shell 任务或对应版本支持的 SeaTunnel 任务插件提交任务。
-
-建议将任务配置文件纳入统一目录管理。
-
-例如：
+建议：
 
 ```text
-/opt/etl/jobs/
-├── ods/
-├── dwd/
-├── dim/
-└── ads/
+DolphinScheduler
+       |
+       v
+SeaTunnel Client
+       |
+       v
+Master 集群
+       |
+       v
+Worker 集群
+       |
+       v
+Doris
 ```
 
-任务配置文件示例：
+## 15.1 任务提交入口
+
+客户端应能够访问：
 
 ```text
-/opt/etl/jobs/ods/ods_user_sync.conf
+10.2.1.137
+10.2.1.138
 ```
 
-任务提交命令应使用当前 SeaTunnel 版本支持的 Client 提交方式。
+如果当前版本支持多 Master 自动发现，应配置多个 Master 地址。
 
-不要将普通本地模式启动命令直接当成 Separated Cluster 提交命令。
+如果使用代理或统一入口，应验证：
 
-### 12.3 HA 提交入口
+- Master 切换后入口仍可用。
+- 新任务可以正常提交。
+- 任务状态可以正常查询。
+- 任务日志可以正常获取。
 
-DolphinScheduler 的提交端需要具备 Master 故障后的连接能力。
+## 15.2 DolphinScheduler HA
 
-需要核实当前版本是否支持：
+如果 DolphinScheduler 只部署在 138，则 138 整机故障仍可能导致调度服务不可用。
 
-- 多 Master 地址配置。
-- 集群自动发现。
-- 固定 REST API 入口。
-- 负载均衡或代理入口。
+SeaTunnel Master HA 不会自动解决 DolphinScheduler 自身的单点问题。
 
-如果使用 Nginx 或其他代理，应确认代理转发的 API 和会话机制符合 SeaTunnel 当前版本要求。
+---
 
-不能只将一个固定 Master IP 写入 DolphinScheduler，然后宣称已经实现提交入口 HA。
+# 16. HA 故障切换测试
 
-### 12.4 DolphinScheduler 自身 HA
+部署完成后必须进行故障演练。
 
-SeaTunnel 双 Master 不代表 DolphinScheduler 自身也具备 HA。
+## 16.1 主 Master 故障
 
-如果 DolphinScheduler 只部署在 138，那么 138 整机故障时：
-
-- SeaTunnel 139 仍可能保留一个 Master 和一个 Worker。
-- DolphinScheduler 调度服务可能不可用。
-- 自动调度和任务编排会受到影响。
-
-如需要完整调度层 HA，应另行规划 DolphinScheduler 的 Master、Worker、数据库及注册中心高可用。
-
-## 13. 集群启动顺序
-
-建议首次部署按以下顺序执行。
-
-### 第一步：检查 138
+模拟 137 Master01 故障：
 
 ```bash
-hostname
-java -version
-free -h
-df -h
+systemctl stop seatunnel-master
 ```
 
-### 第二步：检查 139
+检查：
 
-```bash
-hostname
-java -version
-free -h
-df -h
-```
+1. 138 Master02 是否正常接管。
+2. 集群是否保持可用。
+3. 是否可以提交新任务。
+4. Worker 是否继续运行。
+5. 已运行任务是否按 Checkpoint 恢复。
 
-### 第三步：启动 Master01
-
-在 138：
+恢复：
 
 ```bash
 systemctl start seatunnel-master
 ```
 
-检查：
+注意：137 同时运行 Doris，不要通过关闭整台 137 来模拟 Master 进程故障，以免影响 Doris 生产服务。
 
-```bash
-systemctl status seatunnel-master
-```
-
-### 第四步：启动 Master02
-
-在 139：
-
-```bash
-systemctl start seatunnel-master
-```
-
-检查：
-
-```bash
-systemctl status seatunnel-master
-```
-
-### 第五步：启动 Worker01
-
-在 138：
-
-```bash
-systemctl start seatunnel-worker
-```
-
-### 第六步：启动 Worker02
-
-在 139：
-
-```bash
-systemctl start seatunnel-worker
-```
-
-### 第七步：检查进程
-
-两台服务器分别执行：
-
-```bash
-ps -ef | grep -i seatunnel
-```
-
-检查监听端口：
-
-```bash
-ss -lntp
-```
-
-检查日志：
-
-```bash
-journalctl -u seatunnel-master -n 100 --no-pager
-journalctl -u seatunnel-worker -n 100 --no-pager
-```
-
-## 14. HA 故障测试
-
-不能仅凭两个 Master 进程正常就认定 HA 部署成功。
-
-需要通过真实故障演练验证。
-
-### 14.1 Master01 故障
+## 16.2 备用 Master 故障
 
 在 138：
 
@@ -957,11 +886,10 @@ systemctl stop seatunnel-master
 
 观察：
 
-1. Master02 是否保持运行。
-2. 集群是否仍然可用。
-3. 新任务能否正常提交。
-4. 已运行任务是否继续执行。
-5. Master01 恢复后能否重新加入集群。
+- 137 是否保持 Active。
+- Worker01 是否继续运行。
+- Worker02 是否继续运行。
+- 是否能提交新任务。
 
 恢复：
 
@@ -969,23 +897,7 @@ systemctl stop seatunnel-master
 systemctl start seatunnel-master
 ```
 
-### 14.2 Master02 故障
-
-在 139：
-
-```bash
-systemctl stop seatunnel-master
-```
-
-检查 Master01 是否正常工作。
-
-恢复：
-
-```bash
-systemctl start seatunnel-master
-```
-
-### 14.3 Worker01 故障
+## 16.3 Worker01 故障
 
 在 138：
 
@@ -996,10 +908,9 @@ systemctl stop seatunnel-worker
 观察：
 
 - Worker02 是否继续工作。
-- 已运行任务是否发生重新调度。
-- Checkpoint 是否能够恢复。
+- 已运行任务是否恢复。
+- Checkpoint 是否正常读取。
 - Doris 是否出现重复写入。
-- Worker01 恢复后是否重新加入集群。
 
 恢复：
 
@@ -1007,7 +918,7 @@ systemctl stop seatunnel-worker
 systemctl start seatunnel-worker
 ```
 
-### 14.4 Worker02 故障
+## 16.4 Worker02 故障
 
 在 139：
 
@@ -1015,7 +926,7 @@ systemctl start seatunnel-worker
 systemctl stop seatunnel-worker
 ```
 
-重复执行 Worker 故障测试。
+观察 Worker01 是否正常承担后续任务。
 
 恢复：
 
@@ -1023,208 +934,116 @@ systemctl stop seatunnel-worker
 systemctl start seatunnel-worker
 ```
 
-### 14.5 ETL 节点整机故障
+## 16.5 137 整机故障
 
-模拟 138 不可用。
+模拟 137 不可用时：
 
-观察：
+- 138 是否能够接管 Master。
+- Worker01 和 Worker02 是否继续运行。
+- Checkpoint 是否仍然可以访问。
+- DolphinScheduler 是否还能提交任务。
+- Doris 是否不可用。
 
-- 139 是否保留 Master02。
-- 139 是否保留 Worker02。
-- 是否能够提交新任务。
-- 已运行任务是否可以恢复。
-- Checkpoint 是否能从共享存储读取。
+特别注意：由于 Doris 也在 137，整机故障时 Doris 会同时不可用。即使 SeaTunnel Master 成功切换，数据写入目标也不可用。因此本次架构并不代表 Doris 也实现了 HA。
 
-随后恢复 138，确认 Master01 和 Worker01 能重新加入。
+---
 
-### 14.6 Doris 写入恢复测试
+# 17. 运维检查
 
-建议建立独立测试表，不要直接使用生产表测试。
+## 17.1 Master 进程
 
-测试：
+```bash
+ps -ef | grep -i seatunnel
+```
 
-1. SeaTunnel 从测试数据源读取数据。
-2. 写入 Doris 测试表。
-3. 在任务运行期间模拟 Worker 故障。
-4. 观察任务恢复情况。
-5. 检查是否存在重复数据。
-6. 检查数据条数和业务主键唯一性。
+## 17.2 Worker 进程
 
-特别注意：
+```bash
+ps -ef | grep -i seatunnel
+```
 
-Checkpoint 恢复不等于 Doris Sink 自动具备 Exactly Once。
-
-必须根据 Doris Sink 的写入方式、事务能力、主键模型和重试机制验证最终数据一致性。
-
-## 15. 运维检查命令
-
-### 15.1 服务状态
+## 17.3 服务状态
 
 ```bash
 systemctl status seatunnel-master
 systemctl status seatunnel-worker
 ```
 
-### 15.2 进程
-
-```bash
-ps -ef | grep -i seatunnel
-```
-
-### 15.3 端口
+## 17.4 监听端口
 
 ```bash
 ss -lntp
 ```
 
-### 15.4 内存
+## 17.5 内存
 
 ```bash
 free -h
 ```
 
+## 17.6 CPU
+
 ```bash
-ps -eo pid,comm,rss,%mem --sort=-rss | head -20
+top
 ```
 
-### 15.5 磁盘
+## 17.7 磁盘
 
 ```bash
 df -h
 ```
 
-```bash
-du -sh /opt/seatunnel/logs
-```
-
-### 15.6 文件句柄
+## 17.8 日志
 
 ```bash
-cat /proc/$(pgrep -f 'seatunnel' | head -1)/limits | grep 'open files'
+journalctl -u seatunnel-master -n 100 --no-pager
+journalctl -u seatunnel-worker -n 100 --no-pager
 ```
 
-### 15.7 日志
+---
 
-```bash
-journalctl -u seatunnel-master --since "30 minutes ago"
-journalctl -u seatunnel-worker --since "30 minutes ago"
-```
+# 18. 部署验收清单
 
-## 16. 安全与生产建议
+| 序号 | 验收项目 | 验收标准 |
+|---:|---|---|
+| 1 | 137 Master01 | 正常加入集群 |
+| 2 | 138 Master02 | 正常加入集群 |
+| 3 | 138 Worker01 | 正常加入集群 |
+| 4 | 139 Worker02 | 正常加入集群 |
+| 5 | Master 选举 | 能正常完成 Active/Standby 切换 |
+| 6 | Master01 故障 | Master02 能按机制接管 |
+| 7 | Master02 故障 | Master01 能保持服务 |
+| 8 | Worker01 故障 | Worker02 能继续运行 |
+| 9 | Worker02 故障 | Worker01 能继续运行 |
+| 10 | Checkpoint | 能持久化和恢复 |
+| 11 | DolphinScheduler | 能正常提交和查询任务 |
+| 12 | Doris | 两个 Worker 都能正常写入 |
+| 13 | 重复数据 | 已验证任务重试后的幂等性 |
+| 14 | 资源监控 | Doris、Master、Worker 无明显资源争抢 |
 
-### 16.1 账号权限
+---
 
-生产环境建议创建独立运行账号，例如：
+# 19. 最终架构确认
 
-```text
-seatunnel
-```
+本次 SeaTunnel 部署最终确定为：
 
-目录权限：
+| IP | Master | Worker | 其他服务 |
+|---|---|---|---|
+| 10.2.1.137 | Master01（初始优先） | 无 | Doris |
+| 10.2.1.138 | Master02（备用） | Worker01 | DolphinScheduler（按现有规划） |
+| 10.2.1.139 | 无 | Worker02 | 无 |
 
-```bash
-chown -R seatunnel:seatunnel /opt/seatunnel
-```
+核心部署原则：
 
-如果使用独立账号，systemd 中的 `User` 和 `Group` 应相应调整。
+1. 三台服务器安装相同版本的 SeaTunnel。
+2. 137、138 分别启动 Master。
+3. 138、139 分别启动 Worker。
+4. 138 同时运行 Master 和 Worker，使用不同配置文件和独立进程。
+5. Master 与 Worker 使用不同的 Hazelcast 配置。
+6. 所有节点使用一致的 Cluster Name。
+7. Checkpoint 使用共享持久化存储。
+8. Client 必须具备连接备用 Master 的能力。
+9. 137 同时运行 Doris 和 Master，必须做好资源监控。
+10. 正式上线前必须完成 Master、Worker 和整机故障演练。
 
-不要在生产环境长期使用 root 运行 SeaTunnel。
-
-### 16.2 敏感信息
-
-数据库账号、密码、Token 等敏感信息不要直接提交到 Git。
-
-建议采用：
-
-- 独立凭据配置。
-- 环境变量。
-- 密钥管理服务。
-- 权限受控的配置文件。
-
-### 16.3 日志管理
-
-建议配置日志滚动：
-
-- 按日期或文件大小切分。
-- 设置保留周期。
-- 防止日志占满系统盘。
-- 定期检查异常日志。
-
-### 16.4 资源隔离
-
-138 还可能承载 DolphinScheduler，应特别关注：
-
-- CPU 使用率。
-- 内存使用率。
-- Java Heap。
-- Direct Memory。
-- 磁盘 IO。
-- 网络吞吐量。
-
-如果 ETL 任务影响调度服务，应优先调整 Worker 并发、Heap 和任务资源分配。
-
-## 17. 部署验收标准
-
-| 验收项目 | 验收要求 |
-|---|---|
-| 服务器规划 | Doris 与 ETL 节点职责分离 |
-| Master | 两台 Master 正常运行 |
-| Worker | 两台 Worker 正常运行 |
-| 集群发现 | 四个角色能按预期加入集群 |
-| 网络 | 集群通信端口双向连通 |
-| 资源 | JVM 内存及系统资源无明显异常 |
-| Checkpoint | 能成功持久化并读取 |
-| 任务提交 | 能正常提交数据同步任务 |
-| 任务执行 | Worker 能正常执行任务 |
-| Master 故障 | 单个 Master 故障后集群仍可用 |
-| Worker 故障 | 单个 Worker 故障后能按设计恢复 |
-| 整机故障 | 单台 ETL 节点故障后剩余节点可工作 |
-| Doris 写入 | 数据正确，无不可接受的重复写入 |
-| 日志 | 能定位 Master、Worker 运行异常 |
-| 开机启动 | 服务器重启后服务按顺序恢复 |
-
-## 18. 最终部署架构
-
-```text
-                    企业数据平台
-                         |
-                  DolphinScheduler
-                         |
-                  SeaTunnel Client
-                         |
-              +----------+----------+
-              |                     |
-              v                     v
-        10.2.1.138             10.2.1.139
-        Rocky Linux 9.9        Rocky Linux 9.9
-        32GB                   32GB
-              |                     |
-        +-----------+         +-----------+
-        | Master01  |         | Master02  |
-        | Worker01  |         | Worker02  |
-        +-----------+         +-----------+
-              |                     |
-              +----------+----------+
-                         |
-                    数据同步任务
-                         |
-                         v
-                    10.2.1.137
-                    Doris 节点
-                    Rocky Linux
-                    32GB
-```
-
-最终规划：
-
-- 10.2.1.137：Doris 专用节点，不部署 SeaTunnel。
-- 10.2.1.138：SeaTunnel Master01 + Worker01。
-- 10.2.1.139：SeaTunnel Master02 + Worker02。
-- SeaTunnel：Separated Cluster。
-- Master：双节点。
-- Worker：双节点。
-- Checkpoint：使用共享持久化存储。
-- DolphinScheduler：负责工作流调度。
-- Doris：作为数据仓库目标端。
-
-**重要说明：** 本手册中的服务器规划、部署职责、资源分配和 HA 验收流程可以作为实施基线。SeaTunnel 不同版本在 Master/Worker 启动参数、配置字段、Hazelcast 成员发现、REST API 和状态持久化方面可能存在差异。正式启动前，应以实际安装包自带的配置模板和对应版本官方文档核对配置，尤其不能直接复制其他版本的启动参数。
+**特别说明：** 本手册的服务器角色和部署结构已经确定。Master/Worker 的启动参数、Hazelcast 配置字段、Checkpoint 后端及 systemd 前台运行方式，应按最终选定的 SeaTunnel 版本核对。不要把其他版本的配置直接复制到生产环境。
