@@ -518,6 +518,26 @@ Master 地址规划：
 
 客户端配置必须与服务端的 Cluster Name 一致。
 
+```yaml
+hazelcast-client:
+  cluster-name: seatunnel
+
+  network:
+    cluster-members:
+      - 10.2.1.137:5801
+      - 10.2.1.138:5801
+
+    smart-routing: true
+
+    connection-timeout: 10000
+
+    redo-operation: true
+
+  properties:
+    hazelcast.client.heartbeat.interval: 5000
+    hazelcast.client.heartbeat.timeout: 60000
+```
+
 如果 DolphinScheduler 在 138 上运行，应特别确认其提交任务时能够在 137 故障后连接备用 Master。
 
 不能将客户端只配置成单一的 137 地址，然后宣称已经实现客户端入口 HA。
