@@ -234,50 +234,7 @@ vi /etc/minio/seatunnel-policy.json
 ```
 
 
-```json
 
-seatunnel:
-  engine:
-    classloader-cache-mode: true
-    history-job-expire-minutes: 1440
-    backup-count: 1
-    queue-type: blockingqueue
-    print-execution-info-interval: 60
-    print-job-metrics-info-interval: 60
-
-    slot-service:
-      dynamic-slot: true
-
-    checkpoint:
-      interval: 10000
-      timeout: 60000
-      storage:
-        type: hdfs
-        max-retained: 3
-        plugin-config:
-          namespace: /seatunnel/checkpoint/
-          storage.type: s3
-          s3.bucket: s3a://seatunnel-checkpoint
-          fs.s3a.endpoint: http://10.2.1.137:9000
-          fs.s3a.path.style.access: true
-          fs.s3a.access.key: seatunnel
-          fs.s3a.secret.key: YOUR_MINIO_SECRET_KEY
-          fs.s3a.aws.credentials.provider: org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
-
-    telemetry:
-      metric:
-        enabled: false
-      logs:
-        scheduled-deletion-enable: true
-
-    http:
-      enable-http: true
-      port: 8080
-      enable-dynamic-port: false
-      # enable-basic-auth: true
-      # basic-auth-username: admin
-      # basic-auth-password: CHANGE_THIS_PASSWORD
-```
 ### 6.3 创建策略
 
 ```bash
@@ -409,6 +366,52 @@ seatunnel:
           fs.s3a.secret.key: YOUR_SECRET_KEY
 
           fs.s3a.aws.credentials.provider: org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
+```
+
+
+```yaml
+
+seatunnel:
+  engine:
+    classloader-cache-mode: true
+    history-job-expire-minutes: 1440
+    backup-count: 1
+    queue-type: blockingqueue
+    print-execution-info-interval: 60
+    print-job-metrics-info-interval: 60
+
+    slot-service:
+      dynamic-slot: true
+
+    checkpoint:
+      interval: 10000
+      timeout: 60000
+      storage:
+        type: hdfs
+        max-retained: 3
+        plugin-config:
+          namespace: /seatunnel/checkpoint/
+          storage.type: s3
+          s3.bucket: s3a://seatunnel-checkpoint
+          fs.s3a.endpoint: http://10.2.1.137:9000
+          fs.s3a.path.style.access: true
+          fs.s3a.access.key: seatunnel
+          fs.s3a.secret.key: YOUR_MINIO_SECRET_KEY
+          fs.s3a.aws.credentials.provider: org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
+
+    telemetry:
+      metric:
+        enabled: false
+      logs:
+        scheduled-deletion-enable: true
+
+    http:
+      enable-http: true
+      port: 8080
+      enable-dynamic-port: false
+      # enable-basic-auth: true
+      # basic-auth-username: admin
+      # basic-auth-password: CHANGE_THIS_PASSWORD
 ```
 
 注意：
