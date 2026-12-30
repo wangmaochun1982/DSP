@@ -423,6 +423,40 @@ Worker 负责执行实际的数据读取、转换、写入任务。
 - 不配置成独立集群。
 - 不使用 Master 的启动配置替代 Worker 配置。
 
+```yaml
+
+hazelcast:
+  cluster-name: seatunnel
+
+  network:
+    join:
+      multicast:
+        enabled: false
+
+      tcp-ip:
+        enabled: true
+        member-list:
+          # Master 节点
+          - 10.2.1.137:5801
+          - 10.2.1.138:5801
+
+          # Worker 节点
+          - 10.2.1.138:5802
+          - 10.2.1.139:5802
+
+    port:
+      auto-increment: false
+      port: 5802
+
+  properties:
+    hazelcast.heartbeat.failuredetector.type: phi-accrual
+    hazelcast.heartbeat.interval.seconds: 2
+    hazelcast.max.no.heartbeat.seconds: 180
+    hazelcast.heartbeat.phiaccrual.failuredetector.threshold: 10
+    hazelcast.heartbeat.phiaccrual.failuredetector.sample.size: 200
+    hazelcast.heartbeat.phiaccrual.failuredetector.min.std.dev.millis: 100
+```
+
 ## 6.2 Worker 与 Master 配置区别
 
 | 配置项目 | Master | Worker |
