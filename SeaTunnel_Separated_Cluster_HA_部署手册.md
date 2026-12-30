@@ -314,6 +314,45 @@ Master 负责集群控制、任务协调和状态管理。
 10.2.1.139
 ```
 
+```yaml
+hazelcast:
+  cluster-name: seatunnel
+
+  network:
+    rest-api:
+      enabled: true
+      endpoint-groups:
+        CLUSTER_WRITE:
+          enabled: true
+        DATA:
+          enabled: true
+
+    join:
+      multicast:
+        enabled: false
+      tcp-ip:
+        enabled: true
+        member-list:
+          # Master 节点
+          - 10.2.1.137:5801
+          - 10.2.1.138:5801
+
+          # Worker 节点
+          - 10.2.1.138:5802
+          - 10.2.1.139:5802
+
+    port:
+      auto-increment: false
+      port: 5801
+
+  properties:
+    hazelcast.heartbeat.failuredetector.type: phi-accrual
+    hazelcast.heartbeat.interval.seconds: 2
+    hazelcast.max.no.heartbeat.seconds: 180
+    hazelcast.heartbeat.phiaccrual.failuredetector.threshold: 10
+    hazelcast.heartbeat.phiaccrual.failuredetector.sample.size: 200
+    hazelcast.heartbeat.phiaccrual.failuredetector.min.std.dev.millis: 100
+```
 实际成员地址和端口应按当前版本的 Hazelcast 配置格式填写。
 
 ## 5.2 Master 配置职责
