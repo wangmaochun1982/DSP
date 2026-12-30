@@ -105,7 +105,10 @@ df -hT /data
 三台服务器分别执行：
 
 ```bash
-dnf install -y https://dl.minio.org.cn/server/minio/release/linux-amd64/minio-20240113075303.0.0-1.x86_64.rpm
+dnf install -y https://dl.minio.org.cn/server/minio/release/linux-amd64/archive/minio-20250422221226.0.0-1.x86_64.rpm
+
+wget -O minio.rpm \
+  https://dl.minio.org.cn/server/minio/release/linux-amd64/archive/minio-20250422221226.0.0-1.x86_64.rpm
 ```
 
 ### 4.2 检查安装版本
